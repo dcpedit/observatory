@@ -361,6 +361,7 @@ const promptLive = p => p.running > 0 || (p.k === 0 && focusS && focusS.session.
 // its own curve. An agent is a bead on the body with a smaller serpent of its own growing out of it
 // sideways and upward, its calls in order to the tip; an agent it starts branches off that in turn.
 const S_STEP = .055
+const FORWARD = Math.PI // the body is laid from its head back along +x, so later calls lie toward -x
 // a path of n points one `step` apart, starting at the origin, whose heading swings ±bend around `heading`
 function serpent(n, step, bend, wave, heading, phase) {
   const out = [[0, 0]]
@@ -389,7 +390,7 @@ function buildChain(entering) {
     ensure(t, entering ? [0, 0, 0] : cloud ? cloud.rel : t.prev ? t.prev.rel : [0, 0, 0], t.k) // a new head forms out of the thinking cloud, or grows out of the neck
     if (cloud) { cloud.feed = { to: t, at: performance.now() }; thought.live = null; t.rate = 1.15 } // the cloud is spent on this call; the next thought gets a new one
     t.home = [path[t.k][0] - mid[0], Math.sin(t.k * .55) * .006, path[t.k][1] - mid[1]]
-    t.reach = Math.hypot(t.home[0], t.home[2])
+    t.reach = Math.hypot(t.home[0], t.home[2]); t.rootK = t.k
   })
   // the branches: each a serpent of its own, leaving to one side of what it grew from and rising off
   // the plane, sides alternating so that neighbours have room; it winds less than the body, so it reaches out
@@ -397,19 +398,22 @@ function buildChain(entering) {
   for (const t of chain) {
     const list = kids.get(t.id); if (!list) continue
     const turn = (side++ % 2 ? -1 : 1), wobble = ((hash(t.id) % 100) / 100 - .5) * .9
-    t.heading = (t.up ? t.up.heading ?? 0 : 0) + turn * 1.45 + wobble
-    const lift = (t.depth % 2 ? -1 : 1) * .07, br = serpent(list.length + 1, S_STEP * .85, .95, 9, t.heading, t.phase)
+    // A branch runs the way the timeline runs: forward in time, toward the head's end, and off to one
+    // side at a shallow angle. It never doubles back against the body it grew from.
+    t.heading = (t.up ? t.up.heading ?? FORWARD : FORWARD) + turn * (t.up ? .5 : .62) + wobble * .3
+    const lift = (t.depth % 2 ? -1 : 1) * .07, br = serpent(list.length + 1, S_STEP * .8, .7, 10, t.heading, t.phase)
     list.forEach((c, j) => {
       c.k = list.length - 1 - j; c.prev = j ? list[j - 1] : t
       ensure(c, j ? list[j - 1].rel : [0, 0, 0], j) // a new call grows out of the tip
       c.home = [br[j + 1][0], lift * (1 - Math.exp(-(j + 1) / 3)), br[j + 1][1]]
-      c.reach = (t.reach || 0) + Math.hypot(c.home[0], c.home[2])
+      c.reach = (t.reach || 0) + Math.hypot(c.home[0], c.home[2]); c.rootK = t.rootK
     })
   }
   for (const t of fresh) { const at = t.up ? t.up.pos : focusP.pos; for (let a = 0; a < 3; a++) t.pos[a] = at[a] + t.rel[a]; shove(chain, t, S_STEP * 3, .22) }
 }
 // how far back the camera sits: enough to take in the head end of the body and whatever branches off it
-function chainDist() { return Math.min(2.1, Math.max(.5, Math.max(0, ...chain.filter(t => t.up || t.k < 30).map(t => t.reach || 0)) * 2.7 + .22)) }
+// (a branch far back along the body does not pull the view out; you scroll out to see those)
+function chainDist() { return Math.min(2.1, Math.max(.5, Math.max(0, ...chain.filter(t => (t.rootK ?? 0) < 30).map(t => t.reach || 0)) * 2.7 + .22)) }
 const taskStatus = t => (t.status === 'running' && focusS && focusS.session.status === 'done' && Date.now() - t.startedAt > 120000 ? 'stopped' : t.status)
 const agentOf = t => { const p = tasks.get(t.parent); return p && p.kind === 'agent' ? p : null }
 
@@ -550,7 +554,7 @@ function project(p) {
 
 function frame(now) {
   requestAnimationFrame(frame)
-  const dt = Math.min(.05, (now - last) / 1000); last = now; frameDt = dt
+  const dt = Math.max(0, Math.min(.05, (now - last) / 1000)); last = now; frameDt = dt // never backwards, whatever the clock does
   if (!W || !H) return
   if (!drag && level === 0) cam.tYaw += dt * .02 // only the overview drifts: inside a project the labels hold still
   const time = now / 1000, ease = 1 - Math.exp(-dt * 7)
@@ -626,12 +630,13 @@ function frame(now) {
   if (level === 3) for (const t of chain) {
     const st = taskStatus(t)
     // the body tapers like a snake's: thickest at the head (the latest call), thinning to the tail (the first)
-    let px = t.up ? (t.kind === 'agent' ? 10 : 5.6) : Math.max(t.kind === 'agent' ? 10 : 0, 4 + 6.5 * Math.exp(-t.k / 12)) + (t.k === 0 ? 2.5 : 0)
+    let px = t.up ? (t.kind === 'agent' ? 7.5 : 4.2) : Math.max(t.kind === 'agent' ? 10.5 : 0, 5 + 6 * Math.exp(-t.k / 12)) + (t.k === 0 ? 2.5 : 0)
     if (t.id === selected) px += 3
     const c = st === 'error' ? STATUS.error : st === 'stopped' ? STATUS.stopped : CAT[t.cat]
-    const far = t.up ? 1 : .42 + .58 * Math.exp(-t.k / 40)
+    const far = t.up ? .7 : .5 + .5 * Math.exp(-t.k / 40) // a branch is quieter than the body it grew from
     draw(t, px, (st === 'running' ? 1 : st === 'stopped' ? .45 : .78) * far, c, st === 'running' ? (.5 + .5 * Math.sin(time * 5 + t.phase)) * .35 : 0)
-    if (t.prev) link(t.prev.pos, t.pos, t.grow, c, (st === 'running' ? 1 : .7) * Math.max(.5, far) * Math.min(1, t.prev.grow))
+    // branch links are fine lines here; the body's own links are drawn bold, over the top, with the labels
+    if (t.prev && t.up) link(t.prev.pos, t.pos, t.grow, c, (st === 'running' ? .8 : .42) * Math.min(1, t.prev.grow))
   }
 
   // Thinking: the turn is under way and no call is running, so Claude is working out what to do next.
@@ -842,6 +847,19 @@ function drawHud(now) {
     }
   } else {
     const head = chain.find(t => !t.up && t.k === 0), tail = chain.find(t => !t.up)
+    // The main timeline: one bold, pale line from the first call to the latest, bead to bead. It is the
+    // thing to follow; everything that branches off it is drawn finer.
+    ctx.lineCap = 'round'
+    for (const t of chain) {
+      const a = !t.up && t.prev && t.prev.scr, b = t.scr
+      if (!a || !b) continue
+      const dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy), gap = t.prev.px + t.px + 3
+      if (l <= gap) continue
+      const ux = dx / l, uy = dy / l, g = Math.min(1, t.grow), end = t.prev.px + 1.5 + (l - gap) * g
+      ctx.strokeStyle = `rgba(226,234,255,${(.38 + .5 * Math.exp(-t.k / 40)) * Math.min(1, t.prev.grow)})`
+      ctx.lineWidth = 1.4 + 1.6 * Math.exp(-t.k / 30)
+      ctx.beginPath(); ctx.moveTo(a[0] + ux * (t.prev.px + 1.5), a[1] + uy * (t.prev.px + 1.5)); ctx.lineTo(a[0] + ux * end, a[1] + uy * end); ctx.stroke()
+    }
     const text = t => [...(t === head ? [{ text: 'LATEST  ', color: '#fff' }] : t === tail ? [{ text: 'FIRST  ', color: '#8fa3d0' }] : []), { text: toolName(t.name), color: CAT_CSS[t.cat] }, { text: t.label ? ' ' + clipText(t.label, t.kind === 'agent' ? 38 : 30) : '' }, ...(t.kind === 'agent' && t.agentType ? [{ text: `  ${t.agentType}`, color: '#6b82b0' }] : [])]
     const name = (t, force) => beside(text(t), t, { font: F(t.kind === 'agent' ? 10.5 : 9.5, t.kind === 'agent' ? 700 : 600), h: t.kind === 'agent' ? 16 : 14, pad: 4, hit: t, force, border: force || taskStatus(t) === 'running' ? `rgba(${css(taskStatus(t) === 'error' ? STATUS.error : CAT[t.cat])},.7)` : undefined })
     // the head wears a double ring, and both ends are always named
