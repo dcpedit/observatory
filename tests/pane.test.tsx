@@ -1,0 +1,71 @@
+import { expect, test } from 'claude-code/testing'
+
+const PANE = {
+  plugin: 'project-hub',
+  component: 'Pane',
+  requestId: 'project-hub',
+  props: {
+    title: 'Projects',
+    isFocused: false,
+    bodyColumns: 50,
+    placement: 'dock',
+    scroll: { offset: 0, bodyRows: 30 },
+    view: {},
+  },
+} as const
+
+const PROJECT = {
+  path: '/Users/me/Developer/projects/alpha',
+  name: 'alpha',
+  parent: '~/Developer/projects',
+  lastAt: 1,
+  isPinned: false,
+  sessions: [
+    { appId: 'local_a1', title: 'Fix login', project: '/Users/me/Developer/projects/alpha', ranAt: 1, status: 'done', archived: false, isCurrent: false },
+  ],
+}
+
+test('the pane draws empty, and New folder opens its form', async ($, on) => {
+  on('clock.now', () => ({ value: 1000 }))
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect((await ui.find({ type: 'Text', text: /Projects · 0/ }))?.text).toMatch(/Projects · 0/)
+    await ui.press({ key: 'new-folder' })
+    expect(await ui.find({ key: 'new-name' })).toBeDefined()
+    await ui.press({ key: 'create-cancel' })
+    expect(await ui.find({ key: 'new-name' })).toBeUndefined()
+    await ui.unmount()
+  }
+})
+
+test('a project expands to show New session and its sessions', async ($, on) => {
+  on('clock.now', () => ({ value: 1000 }))
+  on('state.get', (_, e, next) =>
+    e.key === 'projects' ? { value: { value: { shape: 'projects-1', value: [PROJECT] }, version: 1 } } : next(e),
+  )
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ key: `n-${PROJECT.path}` })).toBeUndefined()
+  await ui.press({ key: `p-${PROJECT.path}` })
+  expect(await ui.find({ key: `n-${PROJECT.path}` })).toBeDefined()
+  expect(await ui.find({ key: `s-${PROJECT.path}-local_a1` })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a Recent row stays until its remove button is pressed', async ($, on) => {
+  on('clock.now', () => ({ value: 1000 }))
+  on('state.get', (_, e, next) =>
+    e.key === 'projects' ? { value: { value: { shape: 'projects-1', value: [PROJECT] }, version: 1 } } : next(e),
+  )
+  // opening a session shells out to `open`; nothing to run here
+  on('process.run', () => ({ deny: 'not in a test' }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  {
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    await ui.press({ key: 'f-local_a1' })
+    expect(await ui.find({ key: 'f-local_a1' })).toBeDefined()
+    await ui.press({ key: 'x-local_a1' })
+    expect(await ui.find({ key: 'f-local_a1' })).toBeUndefined()
+    await ui.unmount()
+  }
+})

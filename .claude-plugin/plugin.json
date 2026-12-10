@@ -1,0 +1,6 @@
+{
+  "name": "project-hub",
+  "version": "0.1.0",
+  "description": "A Projects pane: find a project, open or start its sessions, add or create project folders, and see which sessions just finished.",
+  "types": "./types/index.d.ts"
+}
