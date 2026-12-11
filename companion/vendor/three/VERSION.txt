@@ -1,0 +1,1 @@
+three.js 0.187.0, from the npm package. Only the files the Session Map imports.

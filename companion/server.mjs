@@ -33,7 +33,9 @@ const PORT = Number(opt('port', process.env.SESSION_MAP_PORT ?? 47615))
 const DATA = opt('data', join(homedir(), '.claude', 'project-hub-map'))
 const INFO = join(DATA, 'server.json')
 const HERE = dirname(fileURLToPath(import.meta.url))
-const PAGE = join(HERE, 'map.html')
+const PAGE = join(HERE, 'space.html') // the map, as a universe
+const CLASSIC = join(HERE, 'map.html') // the first map: dots and lines, at /classic
+const STATIC = { '/space/': join(HERE, 'space'), '/vendor/': join(HERE, 'vendor') } // the page's own code, and three.js
 const IDLE_EXIT_MS = 30 * 60_000
 const MAX_BODY = 2 * 1024 * 1024
 const DEMO = flag('demo')
@@ -115,10 +117,23 @@ const server = createServer(async (req, res) => {
 
   if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { ok: true, app: 'session-map', clients: clients.size })
 
-  if (req.method === 'GET' && url.pathname === '/') {
-    const html = readFileSync(PAGE, 'utf8').replace('__TOKEN__', token).replace('"__DEMO__"', DEMO ? 'true' : 'false')
+  if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/classic')) {
+    const html = readFileSync(url.pathname === '/' ? PAGE : CLASSIC, 'utf8').replace('__TOKEN__', token).replace('"__DEMO__"', DEMO ? 'true' : 'false')
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
     return res.end(html)
+  }
+  // The page's scripts: plain files from two folders beside this one, and nothing else on the disk.
+  for (const [prefix, dir] of Object.entries(STATIC)) {
+    if (req.method !== 'GET' || !url.pathname.startsWith(prefix)) continue
+    const rel = url.pathname.slice(prefix.length)
+    if (!/^[A-Za-z0-9_][A-Za-z0-9_./-]*\.js$/.test(rel) || rel.includes('..')) return json(res, 404, { error: 'not found' })
+    try {
+      const file = readFileSync(join(dir, rel))
+      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': prefix === '/vendor/' ? 'max-age=86400' : 'no-store' })
+      return res.end(file)
+    } catch {
+      return json(res, 404, { error: 'not found' })
+    }
   }
 
   const given = req.headers['x-map-token'] ?? url.searchParams.get('token')
