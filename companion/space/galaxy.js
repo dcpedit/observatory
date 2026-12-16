@@ -60,7 +60,7 @@ export function frameProjects(clusters, aspect) {
     for (let i = 0; i < disks.length; i++) for (let j = 0; j < i; j++) {
       const a = disks[i], b = disks[j]
       const dx = a.x - b.x || .001, dy = (a.y - b.y) * 1.25
-      const d = Math.hypot(dx, dy), limit = (a.radius + b.radius) * .94
+      const d = Math.hypot(dx, dy), limit = (a.radius + b.radius) * 1.12
       if (d >= limit) continue
       const k = (limit / d - 1) / 2
       a.x += dx * k; b.x -= dx * k
