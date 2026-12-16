@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { worldFor, callSites, fractureStrength, PLANET_R } from '../companion/space/world.js'
+import { sunlight, orbitSweep, worldFor, callSites, fractureStrength, PLANET_R } from '../companion/space/world.js'
 import { planetOf, len, norm } from '../companion/space/util.js'
 
 test('identity is reproducible independently of creation order and activity', () => {
@@ -55,4 +55,23 @@ test('a fracture appears only after failure and disappears on rewind', () => {
   assert.equal(fractureStrength(t, 0), 0)
   assert.equal(fractureStrength(t), 1)
   assert.equal(fractureStrength({ ...t, status: 'done' }, 5), 0)
+})
+
+test('illumination follows the actual orbit, including a newborn prompt at its star', () => {
+  const p = { rel: [0, 0, 0], home: [3, 0, -4] }
+  const initial = sunlight(p)
+  assert.ok(Math.abs(initial[0] + .6) < 1e-10 && Math.abs(initial[2] - .8) < 1e-10)
+  p.rel = [-4, 0, 3]
+  const direction = sunlight(p)
+  assert.ok(Math.abs(direction[0] - .8) < 1e-10 && Math.abs(direction[2] + .6) < 1e-10)
+})
+
+test('the automatic camera sweep never carries the sun across the globe', () => {
+  const p = { rel: [1, 0, 0] }
+  for (let i = 0; i < 360; i++) {
+    const yaw = i * Math.PI / 180
+    const sweep = orbitSweep(p, yaw)
+    assert.ok(sweep >= 0 && sweep <= .48)
+    assert.ok(Math.cos(yaw) * Math.cos(yaw - sweep) >= -1e-12)
+  }
 })

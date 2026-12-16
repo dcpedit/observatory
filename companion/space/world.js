@@ -1,5 +1,19 @@
 import { hash, rng, lerp, norm, sub, cross, dot, len } from './util.js'
 
+// A prompt's spring displacement is its position relative to its star.
+// At birth it can still be at the origin, so use its intended orbit then.
+export function sunlight(p) {
+  const offset = len(p.rel) > 1e-8 ? p.rel : p.home
+  return norm([-offset[0], -offset[1], -offset[2]])
+}
+
+// Keep the cinematic sweep on the same side of the star-planet line.
+// Its sideways travel goes to zero when looking directly along that line.
+export function orbitSweep(p, yaw) {
+  const [x, , z] = sunlight(p)
+  return .48 * Math.abs(x * Math.cos(yaw) - z * Math.sin(yaw))
+}
+
 // Indices are shared with PLANET_FS. Each palette supplies lowlands, highlands,
 // an accent and the atmosphere. Material colours are converted to linear light.
 const families = [

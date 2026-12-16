@@ -1,6 +1,6 @@
 // The Session Map as a universe: what is where, what it means, the labels, the console, the live data.
 // What it all looks like is scene.js.
-import { worldFor, fractureStrength, callSites, S_STEP, GROUND, PLANET_R } from './world.js'
+import { orbitSweep, worldFor, fractureStrength, callSites, S_STEP, GROUND, PLANET_R } from './world.js'
 import { frameProjects, overviewPitch, overviewYaw, galaxyFor, galaxyPitch, sessionSites } from './galaxy.js'
 import { timeline } from './replay.js'
 import * as scene from './scene.js'
@@ -324,9 +324,9 @@ function go(lv, ref) {
   if (lv === 1) cam.tPitch = galaxyPitch(ref, cam.tYaw)
   else if (lv !== level) cam.tPitch = [overviewPitch, 0, .72, .34][lv]
   // Ease into a low orbit, with a short lateral sweep on the way in.
-  const crossing = (lv === 3) !== (level === 3) && (lv === 3 || lv === 2)
-  cam.flight = crossing && !matchMedia('(prefers-reduced-motion: reduce)').matches
-    ? { start: performance.now(), depth: deep, yaw: cam.yaw, pitch: cam.pitch, dist: cam.dist } : null
+  const flightPlanet = lv === 3 && level !== 3 ? ref : lv === 2 && level === 3 ? focusP : null
+  cam.flight = flightPlanet && !matchMedia('(prefers-reduced-motion: reduce)').matches
+    ? { start: performance.now(), depth: deep, sweep: orbitSweep(flightPlanet, cam.yaw), yaw: cam.yaw, pitch: cam.pitch, dist: cam.dist } : null
   // Keep the departing network alive while the destination takes over input.
   if (lv === 2 && focusP && ref === focusS) {
     cam.departing = { planet: focusP, calls: chain }
@@ -340,10 +340,11 @@ function go(lv, ref) {
   else {
     // the globe is turned so that the newest light faces you, the route trailing back across its face
     focusP = ref; ref.face = Math.PI / 2 - cam.tYaw
-    const sunYaw = cam.tYaw - 1.89
-    ref.dusk = norm([Math.sin(sunYaw), .44, Math.cos(sunYaw)])
     for (const t of tasks.values()) if (t.prompt === ref.id) t.rel = null
-    buildChain(true); ref.yaw = ref.yawTo
+    buildChain(true)
+    // Start at the orientation visible in the solar system, on the nearest lap.
+    const delta = (ref.yaw ?? 0) - ref.yawTo
+    ref.yaw = ref.yawTo + Math.atan2(Math.sin(delta), Math.cos(delta))
   }
   const now = focusS && focusS.id
   if (now !== was) watch(now || null)
@@ -549,7 +550,7 @@ function frame(now) {
   cam.dist = Math.exp(lerp(Math.log(cam.dist), Math.log(cam.tDist), k))
   if (flight) {
     const sweep = Math.sin(glide * Math.PI) * (level === 3 ? 1 : .55)
-    cam.yaw = lerp(flight.yaw, cam.tYaw, glide) - .48 * sweep
+    cam.yaw = lerp(flight.yaw, cam.tYaw, glide) - flight.sweep * sweep
     cam.pitch = lerp(flight.pitch, cam.tPitch, glide) + .09 * sweep
     cam.dist = Math.exp(lerp(Math.log(flight.dist), Math.log(cam.tDist), glide))
   }

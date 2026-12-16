@@ -9,7 +9,7 @@
 //   planets    one per prompt, with rings and moons
 //   trails     one luminous path per connection, rising into aurorae for agent branches
 import { armAngle, galaxyFor } from './galaxy.js'
-import { worldFor, PLANET_R } from './world.js'
+import { sunlight, worldFor, PLANET_R } from './world.js'
 import * as THREE from 'three'
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js'
@@ -389,7 +389,6 @@ function makeSun() {
   sun.visible = corona.visible = glare.visible = false
   scene.add(sun, corona, glare)
 }
-const dusk = new THREE.Vector3()
 const light = new THREE.Vector3(1, 0, 0) // from the world you are over, toward its sun
 function stepSun(s) {
   const on = !!(s.sun && s.sun.amt > .01) // a real false: three.js hides only what is exactly false, and draws a null
@@ -691,12 +690,8 @@ function stepPlanets(s) {
     }
     o.mesh.visible = g > .01 && dim > .02 && opacity > .001
     o.mesh.position.set(p.pos[0], p.pos[1], p.pos[2]); o.mesh.scale.setScalar(Math.max(1e-5, R))
-    const lx = star[0] - p.pos[0], ly = star[1] - p.pos[1] + .25 * o.deep * Math.hypot(star[0] - p.pos[0], star[2] - p.pos[2]), lz = star[2] - p.pos[2], ll = Math.hypot(lx, ly, lz) || 1
-    u.uL.value.set(lx / ll, ly / ll, lz / ll)
-    if (o.deep > .001 && p.dusk) {
-      // Keep the dusk light fixed in world space as the user orbits the globe.
-      u.uL.value.lerp(dusk.fromArray(p.dusk), o.deep).normalize()
-    }
+    // The terrain, rings, moons, atmosphere and distant glare share one sun.
+    u.uL.value.fromArray(sunlight(p))
     if (mine) {
       light.copy(u.uL.value)
       atmosphere.position.copy(o.mesh.position)
