@@ -54,6 +54,20 @@
   #prompt .state { margin-left: auto; font-size: 9px; letter-spacing: .1em; color: var(--dim); white-space: nowrap; }
   #prompt button { font: inherit; font-size: 9px; letter-spacing: .1em; color: var(--run); background: rgba(77, 240, 192, .06); border: 1px solid rgba(77, 240, 192, .4); padding: 2px 8px; cursor: pointer; white-space: nowrap; }
   #prompt button:hover { background: rgba(77, 240, 192, .18); }
+  #playback:not([hidden]) { display: flex; align-items: center; gap: 8px; flex: none; }
+  #playback output { font-size: 10px; color: var(--ink); font-variant-numeric: tabular-nums; }
+  #playback input { width: clamp(85px, 15vw, 250px); margin: 0; accent-color: var(--run); cursor: pointer; }
+  #playback select { color: var(--ink); background: #09122a; font: inherit; font-size: 10px; border: 1px solid var(--line); }
+  #playback button { min-width: 68px; padding: 4px 7px; }
+  #playback #stop { min-width: 0; color: var(--ink); border-color: var(--line); }
+  @media (max-width: 850px) {
+    #prompt:has(#playback:not([hidden])) .state { display: none; }
+    #playback { margin-left: auto; }
+    #prompt:has(#stop:not([hidden])) { flex-wrap: wrap; }
+    #prompt:has(#stop:not([hidden])) .text { flex: 1; }
+    #playback:has(#stop:not([hidden])) { order: 1; width: 100%; }
+    #playback input { flex: 1; }
+  }
   #panels { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 10px; padding: 0 10px 10px; height: 236px; }
   .panel { position: relative; border: 1px solid var(--line); border-top-color: rgba(120, 200, 255, .5); background: linear-gradient(180deg, rgba(14, 30, 66, .5), rgba(6, 12, 30, .5)); padding: 7px 10px 6px; overflow: hidden; display: flex; flex-direction: column; min-width: 0; clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 12px 100%, 0 calc(100% - 12px)); box-shadow: inset 0 0 24px rgba(60, 120, 255, .06); }
   .panel::before { content: ""; position: absolute; left: 0; top: 0; width: 34px; height: 2px; background: var(--run); box-shadow: 0 0 8px var(--run); }
@@ -97,7 +111,15 @@
     <div id="active"></div>
   </header>
   <div id="stage"><canvas id="gl"></canvas><canvas id="hud"></canvas><div id="empty"></div></div>
-  <div id="prompt"><span>&gt;</span><span class="text" id="ptext"></span><span class="state" id="pstate"></span><button id="act" hidden></button></div>
+  <div id="prompt"><span>&gt;</span><span class="text" id="ptext"></span><span class="state" id="pstate"></span>
+    <div id="playback" hidden role="group" aria-label="Prompt replay">
+      <button id="play">▶ REPLAY</button>
+      <input id="seek" hidden type="range" min="0" step=".01" value="0" aria-label="Replay position">
+      <output id="elapsed" hidden aria-live="off"></output>
+      <select id="speed" hidden aria-label="Replay speed"><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+      <button id="stop" hidden title="Return to the full prompt">EXIT</button>
+    </div>
+    <button id="act" hidden></button></div>
   <div id="panels">
     <div class="panel"><h2 id="h-term"></h2><div class="rows" id="term"></div><div class="foot" id="f-term"></div></div>
     <div class="panel"><h2 id="h-list"></h2><div class="rows" id="list"></div></div>

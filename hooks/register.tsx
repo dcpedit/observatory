@@ -6,6 +6,7 @@ import {
   buildProjects,
   finishedOf,
   isAppSessionId,
+  isUnread,
   lastRunAt,
   lastTurn,
   matchProjects,
@@ -37,6 +38,7 @@ const SESSIONS_SHOWN = 6
 
 const projects = atom({ plugin: 'project-hub', key: 'projects' } as const, [] as Project[], { shape: 'projects-1' })
 const seen = atom({ plugin: 'project-hub', key: 'seen' } as const, {} as Record<string, number>, { shape: 'seen-1' })
+const opened = atom({ plugin: 'project-hub', key: 'opened' } as const, {} as Record<string, number>, { shape: 'opened-1' })
 const ui = atom({ plugin: 'project-hub', key: 'ui' } as const, { query: '', expanded: [], showAll: [], form: null } as PaneUi, {
   shape: 'ui-1',
 })
@@ -44,6 +46,7 @@ const ui = atom({ plugin: 'project-hub', key: 'ui' } as const, { query: '', expa
 // $.store keys, shared by every session
 const K_PINNED = 'pinned'
 const K_SEEN = 'seen'
+const K_OPENED = 'opened'
 const K_SINCE = 'since'
 const K_PARENT = 'lastParent'
 
@@ -158,6 +161,12 @@ async function refresh($: EngineInterface) {
       const s = stored as Record<string, number>
       if (JSON.stringify(await read($, seen)) !== JSON.stringify(s)) await update($, seen, () => s)
     }
+    // or read some
+    const storedOpened = await $.store.get(K_OPENED).catch(() => undefined)
+    if (storedOpened && typeof storedOpened === 'object') {
+      const o = storedOpened as Record<string, number>
+      if (JSON.stringify(await read($, opened)) !== JSON.stringify(o)) await update($, opened, () => o)
+    }
   } finally {
     scanning = false
   }
@@ -178,8 +187,18 @@ async function markSeen($: EngineInterface, list: Session[]) {
   await $.store.set(K_SEEN, next)
 }
 
+// Opening a session from the pane reads it, until it runs again.
+async function markRead($: EngineInterface, s: Session) {
+  const now = await $.clock.now()
+  const next = { ...(await read($, opened)), [s.appId]: now }
+  for (const [id, at] of Object.entries(next)) if (now - at > FINISHED_WINDOW_MS * 2) delete next[id]
+  await update($, opened, () => next)
+  await $.store.set(K_OPENED, next)
+}
+
 async function continueSession($: EngineInterface, s: Session) {
   if (!isAppSessionId(s.appId)) return
+  await markRead($, s)
   await openUrl($, `claude://code/continue?session=${s.appId}`, 'Could not open that session')
 }
 
@@ -299,6 +318,7 @@ export const register: Register = on => {
     const now = await $.clock.now()
     const finished = finishedOf(all, await read($, seen), since, now)
     const running = runningOf(all)
+    const openedAt = await read($, opened)
 
     // The desktop app draws the rich view; every other surface the plain tree below.
     if (e.surface === 'desktop') {
@@ -312,6 +332,7 @@ export const register: Register = on => {
         hidden: showAll ? 0 : Math.max(0, matched.length - PROJECTS_SHOWN),
         finished,
         running,
+        isUnread: s => isUnread(s, openedAt),
         ui: u,
         now,
         home,
@@ -366,7 +387,7 @@ export const register: Register = on => {
       )
     }
 
-    const sessionRow = (prefix: string, s: Session, showProject: boolean) => {
+    const sessionRow = (prefix: string, s: Session, showProject: boolean, unread = false) => {
       const mark = s.status === 'running' ? '◐' : s.status === 'waiting' ? '◆' : s.isCurrent ? '●' : '○'
       const color = s.status === 'running' ? 'claude' : s.status === 'waiting' ? 'warning' : undefined
       const meta = [
@@ -385,7 +406,7 @@ export const register: Register = on => {
         )
       return (
         <Button key={`${prefix}${s.appId}`} label={s.title} plain onPress={() => continueSession($, s)}>
-          <Text color={color}>{mark}</Text> {s.title} <Text dimColor>{meta}</Text>
+          <Text color={color}>{mark}</Text> <Text bold={unread}>{s.title}</Text> <Text dimColor>{unread ? `unread · ${meta}` : meta}</Text>
         </Button>
       )
     }
@@ -482,7 +503,7 @@ export const register: Register = on => {
         {finished.length === 0 && <Text dimColor>No recent sessions.</Text>}
         {finished.slice(0, 12).map(s => (
           <Box key={`fr-${s.appId}`} flexDirection="row" gap={1}>
-            {sessionRow('f-', s, true)}
+            {sessionRow('f-', s, true, isUnread(s, openedAt))}
             <Button key={`x-${s.appId}`} label="Remove from Recent" plain dimColor onPress={() => markSeen($, [s])}>
               ✕
             </Button>

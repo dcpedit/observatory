@@ -38,6 +38,8 @@ declare module 'claude-code' {
     'project-hub': {
       projects: Shaped<Project[]>
       seen: Shaped<Record<string, number>>
+      /** when each session was last opened from the pane, by app id */
+      opened: Shaped<Record<string, number>>
       ui: Shaped<PaneUi>
     }
   }

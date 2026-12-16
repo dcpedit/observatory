@@ -39,7 +39,7 @@ export const beacon = (size = 16) =>
       '@keyframes p{0%{transform:scale(1);opacity:.75}80%,100%{transform:scale(2.4);opacity:0}}',
   )
 
-/** Finished and not looked at yet: a check that draws itself once. */
+/** Finished and not opened since (unread): a check that draws itself once. */
 export const check = (size = 16) =>
   svg(
     size,
@@ -140,6 +140,8 @@ export type View = {
   hidden: number
   finished: Session[]
   running: Session[]
+  /** ran since it was last opened from the pane */
+  isUnread: (s: Session) => boolean
   ui: PaneUi
   now: number
   home: string
@@ -239,7 +241,7 @@ export function drawRich(els: Elements['desktop'], v: View, act: Actions) {
       <Box flexDirection="row" alignItems="center" gap="sm" paddingX="sm" paddingY="xs">
         {icon(mark, s.status, 16)}
         <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
-          <Text wrap="truncate-end" weight={s.status !== 'done' ? 'medium' : 'regular'}>
+          <Text wrap="truncate-end" weight={isNew ? 'semibold' : s.status !== 'done' ? 'medium' : 'regular'} dimColor={canDismiss && !isNew && !s.isCurrent}>
             {s.title}
           </Text>
           {(state || where) && (
@@ -345,11 +347,19 @@ export function drawRich(els: Elements['desktop'], v: View, act: Actions) {
   )
 
   // ── recent + running, always on top
+  const unread = v.finished.filter(v.isUnread).length
   const activity = (
     <Box flexDirection="column" gap="sm">
       <Box flexDirection="column" borderStyle="round" borderDimColor backgroundColor={CARD} paddingY="xs">
         <Box flexDirection="row" alignItems="center" justifyContent="space-between" paddingX="sm">
-          {sectionTitle('Recent', v.finished.length > 0 ? v.finished.length : undefined)}
+          <Box flexDirection="row" alignItems="center" gap="sm">
+            {sectionTitle('Recent', v.finished.length > 0 ? v.finished.length : undefined)}
+            {unread > 0 && (
+              <Text size="caption" color="success" tabular>
+                {unread} unread
+              </Text>
+            )}
+          </Box>
           {v.finished.length > 0 && (
             <Button key="clear-finished" plain dimColor onPress={act.clearFinished}>
               Clear
@@ -362,7 +372,7 @@ export function drawRich(els: Elements['desktop'], v: View, act: Actions) {
             <Text dimColor>No recent sessions.</Text>
           </Box>
         )}
-        {v.finished.slice(0, 12).map(s => sessionRow('f-', s, true, true, true))}
+        {v.finished.slice(0, 12).map(s => sessionRow('f-', s, true, v.isUnread(s), true))}
       </Box>
       {v.running.length > 0 && (
         <Box flexDirection="column" borderStyle="round" borderDimColor backgroundColor={CARD} paddingY="xs">

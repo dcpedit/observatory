@@ -69,3 +69,19 @@ test('a Recent row stays until its remove button is pressed', async ($, on) => {
     await ui.unmount()
   }
 })
+
+test('a Recent row is unread until it is opened', async ($, on) => {
+  on('clock.now', () => ({ value: 1000 }))
+  on('state.get', (_, e, next) =>
+    e.key === 'projects' ? { value: { value: { shape: 'projects-1', value: [PROJECT] }, version: 1 } } : next(e),
+  )
+  on('process.run', () => ({ deny: 'not in a test' }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /1 unread/ })).toBeDefined()
+  await ui.press({ key: 'f-local_a1' })
+  expect(await ui.find({ type: 'Text', text: /1 unread/ })).toBeUndefined()
+  expect(await ui.find({ key: 'f-local_a1' })).toBeDefined()
+  await ui.unmount()
+})

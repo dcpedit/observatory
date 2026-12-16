@@ -18,11 +18,8 @@ export function tilt(c, v) {
   return [x, y * cx - v[2] * sx, y * sx + v[2] * cx]
 }
 
-// What kind of world a prompt is, from the work it set off. Nothing but an answer: a bare rock. A few
-// calls: a small world (sea, desert or ice, by its name). A lot of work: a gas giant. A call that
-// failed leaves it scorched. The more work, the bigger the world.
+// Work affects scale and moons, independently of the world's permanent geography.
 export function planetOf(p) {
   const work = (p.calls || 0) + 3 * (p.agents || 0)
-  const type = p.failed ? 5 : work === 0 ? 0 : work >= 18 ? 4 : 1 + (hash(p.id) % 3)
-  return { type, radius: .04 + .045 * Math.min(1, Math.log2(1 + work) / 6), moons: Math.min(4, p.agents || 0) }
+  return { radius: .04 + .045 * Math.min(1, Math.log2(1 + work) / 6), moons: Math.min(4, p.agents || 0) }
 }

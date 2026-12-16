@@ -1,7 +1,10 @@
 // The Session Map as a universe: what is where, what it means, the labels, the console, the live data.
 // What it all looks like is scene.js.
+import { worldFor, fractureStrength, callSites, S_STEP, GROUND, PLANET_R } from './world.js'
+import { frameProjects, overviewPitch, overviewYaw, galaxyFor, galaxyPitch, sessionSites } from './galaxy.js'
+import { timeline } from './replay.js'
 import * as scene from './scene.js'
-import { hash, rng, gauss, lerp, sub, len, norm, cross, dot, hsl, swell, tilt, planetOf } from './util.js'
+import { hash, rng, gauss, lerp, sub, len, norm, cross, hsl, swell, tilt, planetOf } from './util.js'
 const { token: TOKEN, demo: DEMO } = window.MAP
 const $ = id => document.getElementById(id)
 
@@ -37,7 +40,7 @@ if (DEMO) console.log(`scene ready in ${Math.round(performance.now() - t0)}ms`)
 // ───────────────────────── the four layers
 // 0: the universe: every project, a galaxy each.   1: one galaxy: its sessions, a star each.
 // 2: one solar system: a session's prompts, a planet each.
-// 3: in orbit over one planet: the expedition a prompt set off, a ship for each call.
+// 3: in orbit over one planet: the network of calls a prompt set off.
 const MAX_PROJECTS = 60, MAX_SESSIONS = 60
 let clusters = [], sessions = [], byId = new Map()
 let level = 0, focusC = null, focusS = null, focusP = null
@@ -58,7 +61,7 @@ function stepBody(b, dt, at, turn) {
     b.grow = Math.min(1, b.grow + dt * (b.rate || 2.4))
     for (let a = 0; a < 3; a++) { b.vel[a] += ((b.home[a] - b.rel[a]) * SPRING - b.vel[a] * DAMP) * dt; b.rel[a] += b.vel[a] * dt }
   }
-  const r = turn ? turn(b.rel) : b.rel // a star lies in the plane of its galaxy; an outpost turns with its planet
+  const r = turn ? turn(b.rel) : b.rel // a star lies in the plane of its galaxy; a light turns with its planet
   for (let a = 0; a < 3; a++) b.pos[a] = at[a] + r[a]
 }
 // the neighbours of a newcomer are pushed away from where it is arriving, and spring back
@@ -72,13 +75,12 @@ function shove(list, who, reach, push) {
     for (let a = 0; a < 3; a++) b.vel[a] += dir[a] * f
   }
 }
-// a spiral with even steps along it: step k is `s` from step k-1, turns are 2πb apart. k = 0 is the centre.
-function spiral(k, s, b, turn = 0) { const th = Math.sqrt(2 * s * k / b), r = b * th; return [Math.cos(th + turn) * r, Math.sin(th + turn) * r, th, r] }
 
 // ───────────────────────── layer 0 and 1: projects and their sessions
 // Where a project sits says how lately it was used: one with a session at work is at the
 // centre, and the longer a project has been idle the further out it lies. The direction
 // is the project's own, by name, so it drifts in and out along one line and is found again.
+let overviewDist = 520
 const HOT_MS = 24 * 3600e3
 function layout(projects) {
   const now = Date.now(), was = new Map(clusters.map(c => [c.project.path, c]))
@@ -89,19 +91,19 @@ function layout(projects) {
     const active = shown.some(x => x.status !== 'done'), ageH = Math.max(0, now - p.lastAt) / 3600e3
     const dist = active ? 10 + jitter * 12 : 34 + jitter * 10 + 42 * Math.log2(1 + ageH / 3)
     const hue = HUES[hash(p.path + '#') % HUES.length]
-    return { type: 'cluster', project: p, radius, active, hot: active || now - p.lastAt < HOT_MS, home: [Math.cos(theta) * s * dist, y * dist * .75, Math.sin(theta) * s * dist], seed: hash(p.path), turn: theta, tiltX: (r() - .5) * .9, tiltZ: (r() - .5) * .9, tint: hsl(hue, .75, .6), pale: hsl(hue, .5, .74), sessions: shown, nodes: [] }
+    return { type: 'cluster', project: p, radius, gR: radius * 1.32, active, hot: active || now - p.lastAt < HOT_MS, home: [Math.cos(theta) * s * dist, y * dist * .75, Math.sin(theta) * s * dist], seed: hash(p.path), tiltX: (r() - .5) * .9, tiltZ: (r() - .5) * .9, tint: hsl(hue, .75, .6), pale: hsl(hue, .5, .74), sessions: shown, nodes: [] }
   })
   for (let it = 0; it < 60; it++)
     for (let i = 0; i < cs.length; i++) for (let j = i + 1; j < cs.length; j++) {
       const d = sub(cs[j].home, cs[i].home), l = len(d) || .01, want = (cs[i].radius + cs[j].radius) * 1.15
       if (l < want) { const k = (want - l) / l * .5; for (let a = 0; a < 3; a++) { cs[i].home[a] -= d[a] * k; cs[j].home[a] += d[a] * k } }
     }
+  overviewDist = frameProjects(cs, W && H ? W / H : 1)
   // one already on screen starts from where it is and drifts to its new place; a new one grows where it belongs
   cs.forEach((c, i) => { const old = was.get(c.project.path); c.center = (old?.center ?? c.home).slice(); c.h = old?.h || 0; c.hc = old?.hc; c.grow = old ? old.grow : 0; c.wait = old ? 0 : was.size ? 0 : i * .03 })
   return cs
 }
 
-const HUB = 6 // steps of the spiral left empty at the middle, so the newest sessions stand clear of the galaxy's core
 function build(projects) {
   const before = byId, first = !before.size
   clusters = layout(projects); sessions = []; byId = new Map()
@@ -109,16 +111,16 @@ function build(projects) {
     // Sessions wind out from the middle of their project, newest first: anything at work, then the
     // most recent, then older and older along the spiral, each smaller and fainter than the last.
     const order = c.sessions.slice().sort((a, b) => (b.status !== 'done') - (a.status !== 'done') || (a.status !== 'done' ? (a.appId < b.appId ? -1 : 1) : b.ranAt - a.ranAt)) // those at work keep a fixed order among themselves: two busy sessions do not trade places with every update
-    const R = c.radius, n = order.length, step = Math.min(9, .62 * R / Math.sqrt(.91 * (n + HUB)))
-    c.spread = spiral(Math.max(1, n - 1) + HUB, step, step / 2.2)[3] + step // how far out the oldest session lies
-    c.gR = Math.max(11, c.spread * 1.25) // the galaxy's dust reaches a little past its outermost star
+    // Live activity updates frequently leave the order unchanged.
+    const n = order.length, prev = before.get(order[0]?.appId)?.cluster
+    const same = prev?.project.path === c.project.path && prev.nodes.length === n && order.every((s, k) => prev.nodes[k].id === s.appId)
+    const sites = same ? null : sessionSites(galaxyFor(c.seed), order.map(s => s.appId))
     const fresh = []
     order.forEach((s, k) => {
       const old = before.get(s.appId)
       const node = old && old.rel ? old : body({ type: 'session', id: s.appId, phase: (hash(s.appId) % 628) / 100 })
-      const [x, z, th, rad] = spiral(k + HUB, step, step / 2.2, c.turn)
       node.session = s; node.cluster = c; node.rank = k; node.age = n > 1 ? k / (n - 1) : 0
-      node.home = [x, Math.sin(th * 1.3) * step * .12, z]
+      if (sites) node.home = sites[k].map(v => v * c.gR)
       if (!old) { if (first) node.wait = c.wait + k * .012; else fresh.push(node) }
       c.nodes.push(node); sessions.push(node); byId.set(node.id, node)
     })
@@ -148,106 +150,163 @@ const P_STEP = .17, P_FIRST = .68 // the first orbit stands clear of the star's 
 const orbitOf = k => P_FIRST + k * P_STEP
 function layoutPrompts() {
   const n = prompts.length
-  prompts.forEach((p, i) => { p.k = n - 1 - i; p.ang ??= (hash(p.id) % 6283) / 1000; placePrompt(p, 0) })
+  prompts.forEach((p, i) => {
+    p.world ??= worldFor(focusS.id, p.id)
+    p.k = n - 1 - i
+    p.ang ??= (hash(p.id) % 6283) / 1000
+    placePrompt(p, 0)
+  })
 }
 function placePrompt(p, dt) {
   const r = orbitOf(p.k)
   p.ang += dt * .011 * Math.pow(P_FIRST / r, 1.5)
   p.home = [Math.cos(p.ang) * r, 0, Math.sin(p.ang) * r]
 }
-function recount() {
-  for (const p of prompts) { p.calls = 0; p.agents = 0; p.failed = 0; p.running = 0 }
+function recount(changed) {
+  for (const p of prompts) { p.calls = 0; p.agents = 0; p.failed = 0; p.running = 0; p.events = [] }
   const by = new Map(prompts.map(p => [p.id, p]))
   for (const t of tasks.values()) {
     const p = by.get(t.prompt); if (!p) continue
+    p.events.push(t)
     if (t.kind === 'agent') p.agents++; else if (t.name !== 'Reply' && t.name !== 'Note') p.calls++
     if (t.status === 'error') p.failed++
-    if (taskStatus(t) === 'running') p.running++
+    if (recordedStatus(t) === 'running') p.running++
+  }
+  for (const p of prompts) {
+    // A full snapshot can replace events. An incremental update only
+    // invalidates the prompt it belongs to, not the whole solar system.
+    if (changed === 'all' || changed === p.id) p.layout = null
+    if (p.failed && !p.layout) p.layout = callSites(p.events)
+    p.scars = p.layout?.scars ?? []
   }
 }
 const promptLive = p => p.running > 0 || (p.k === 0 && focusS && focusS.session.status === 'running')
 
 // ───────────────────────── layer 3: what one prompt set off, built on its planet and in orbit round it
-// The main session's calls are outposts on the surface, one after another along a route that winds
-// round the globe: the first where the route starts, each later one a step further on, the newest at
-// the end of the line. Nothing on the ground ever moves. Instead the globe turns a step with each new
-// outpost, so the newest is always the one facing you, and you drag to turn it yourself.
-// An agent is a launch pad on that route. Its own calls are satellites: the first directly overhead,
-// the rest strung out ahead of it along an orbit tilted against the route. An agent that one of those
-// starts is a larger satellite in the string, with a higher string of its own.
-// Everything is placed from the planet's centre, in the planet's own frame, and turned with it.
-const S_STEP = .12 // from one outpost to the next, along the ground
-const PLANET_R = scene.PLANET_R, GROUND = PLANET_R * 1.012, SAT_R = PLANET_R * 1.28, ORBIT_DIST = 1.55
-const LAT0 = .4, LAP_DROP = .24, LAT_MIN = -1.15 // the route starts in the north and drops a band lower with every lap
-const onSphere = (r, th, lat) => [r * Math.cos(lat) * Math.cos(th), r * Math.sin(lat), r * Math.cos(lat) * Math.sin(th)]
+// Surface lights follow the main thread. An agent's children follow a raised arc in
+// the same coordinate frame, so both the lights and their paths turn with the world.
+const ORBIT_DIST = 1.55, LIGHTS = 36
 const rotY = (a, v) => { const c = Math.cos(a), sn = Math.sin(a); return [v[0] * c - v[2] * sn, v[1], v[0] * sn + v[2] * c] }
-// the stops along the route, first to last: [place, the way the route runs there, how far round the globe]
-function route(n) {
-  const out = []
-  let th = 0, lat = LAT0
-  for (let i = 0; i < n; i++) {
-    out.push([onSphere(GROUND, th, lat), [-Math.sin(th), 0, Math.cos(th)], th])
-    const d = S_STEP / (GROUND * Math.cos(lat))
-    th += d
-    if (lat > LAT_MIN) lat -= LAP_DROP * d / 6.2831853
-  }
-  return out
+// A seeded scatter along several small branching streets. Cache in the planet's
+// frame so a city keeps its shape across updates, selection and camera moves.
+function city(t) {
+  const random = rng(hash(t.id)), normal = norm(t.home), side = norm(cross(normal, t.fly))
+  const spread = t.kind === 'agent' ? .058 : .049
+  let angle = 0, radius = 0
+  return Array.from({ length: LIGHTS }, (_, i) => {
+    if (i % 6 === 0) { angle = random() * Math.PI * 2; radius = 0 }
+    angle += (random() - .5) * .6
+    radius += random() * spread / 4
+    const x = Math.cos(angle) * radius, y = Math.sin(angle) * radius
+    const point = norm(t.home.map((v, a) => v + x * t.fly[a] + y * side[a]))
+    return point.map(v => v * GROUND)
+  })
 }
 function buildChain(entering) {
   if (!focusP) { chain = []; return }
-  chain = [...tasks.values()].filter(t => t.prompt === focusP.id).sort((a, b) => a.startedAt - b.startedAt)
-  const here = new Set(chain.map(t => t.id)), kids = new Map(), main = []
-  for (const t of chain) {
-    t.type = 'task'; t.cat ??= catOf(t.name); t.phase ??= (hash(t.id) % 628) / 100
-    const up = here.has(t.parent) ? tasks.get(t.parent) : null
-    t.up = up; t.depth = up ? (up.depth ?? 0) + 1 : 0
-    if (up) { if (!kids.has(up.id)) kids.set(up.id, []); kids.get(up.id).push(t) } else main.push(t)
-  }
+  focusP.layout ??= callSites(focusP.events)
+  const { sites, next, last, ordered } = focusP.layout
+  chain = ordered
   const fresh = []
-  const ensure = (t, from, i) => { if (!t.rel) { body(t, from); if (entering) t.wait = Math.min(.9, i * .012); else fresh.push(t) } }
-  const N = main.length, stops = route(N + 1)
-  main.forEach((t, i) => {
-    t.k = N - 1 - i; t.prev = main[i - 1] || null
-    t.model = t.cat === 'reply' ? 'beacon' : 'post'
-    const home = t.cat === 'reply' ? stops[i][0].map(v => v * 1.055) : stops[i][0] // what Claude said hangs just over the ground
-    const site = !entering && !t.rel && thought.live && thought.live.amt > .25 ? thought.live : null
-    ensure(t, home, t.k) // an outpost rises where it stands
-    t.home = home; t.fly = stops[i][1] // after ensure: a new body starts with no home of its own
-    if (site) { site.feed = { to: t, at: performance.now() }; thought.live = null; t.rate = 1.15 } // the survey is spent on this outpost; the next thought marks out a new site
-  })
-  focusP.next = stops[N] // where the next outpost will go
-  focusP.yawTo = (focusP.face ?? 0) + .3 - (N ? stops[N - 1][2] : 0)
-  // the satellites: each string on a great circle through the thing that launched it, turned to one
-  // side of the way that is heading (sides alternate, so neighbouring strings part)
-  let side = 0
-  for (const t of chain) {
-    const list = kids.get(t.id); if (!list) continue
-    const u = norm(t.home), r = t.up ? len(t.home) + PLANET_R * .2 : SAT_R, lean = (side++ % 2 ? -1 : 1) * (.62 + ((hash(t.id) % 100) / 100 - .5) * .3)
-    const f = norm(sub(t.fly, u.map(v => v * dot(t.fly, u)))), w = cross(u, f) // forward along the surface, and to its side
-    const d = [f[0] * Math.cos(lean) + w[0] * Math.sin(lean), f[1] * Math.cos(lean) + w[1] * Math.sin(lean), f[2] * Math.cos(lean) + w[2] * Math.sin(lean)]
-    list.forEach((c, j) => {
-      c.k = list.length - 1 - j; c.prev = j ? list[j - 1] : t; c.model = 'sat'
-      const a = j * S_STEP * .75 / r, ca = Math.cos(a), sa = Math.sin(a)
-      ensure(c, j ? list[j - 1].rel : t.rel, j) // the first is launched from its pad, each later one from the satellite before it
-      c.home = [(u[0] * ca + d[0] * sa) * r, (u[1] * ca + d[1] * sa) * r, (u[2] * ca + d[2] * sa) * r]
-      c.fly = [d[0] * ca - u[0] * sa, d[1] * ca - u[1] * sa, d[2] * ca - u[2] * sa]
-    })
+  for (const site of sites.values()) {
+    const { call: t, home, fly, index, depth, k, prev, longitude } = site
+    t.type = 'task'; t.cat ??= catOf(t.name); t.phase ??= (hash(t.id) % 628) / 100
+    t.up = site.parent?.call
+    const survey = !depth && !entering && !t.rel && thought.live?.amt > .25 ? thought.live : null
+    if (!t.rel) {
+      body(t, home)
+      if (entering) t.wait = Math.min(.9, (depth ? index : k) * .012)
+      else fresh.push(t)
+    }
+    Object.assign(t, { home, fly, depth, k, prev, longitude })
+    if (t.siteIndex !== index) { t.city = null; t.siteIndex = index }
+    if (!depth && t.cat !== 'reply') t.city ??= city(t)
+    if (survey) { survey.feed = { to: t, at: performance.now() }; thought.live = null; t.rate = 1.15 }
   }
+  focusP.next = next
+  focusP.yawTo = (focusP.face ?? 0) + .3 - last
+  // Only reframe if the user hasn't zoomed manually since entering this prompt.
+  const frameDist = chain.some(t => t.depth > 1) ? 2.02 : chain.some(t => t.up) ? 1.86 : ORBIT_DIST
+  if (entering || cam.tDist === focusP.frameDist) cam.tDist = frameDist
+  focusP.frameDist = frameDist
   for (const t of fresh) { const r = rotY(focusP.yaw ?? focusP.yawTo, t.rel); for (let a = 0; a < 3; a++) t.pos[a] = focusP.pos[a] + r[a] }
 }
-const taskStatus = t => (t.status === 'running' && focusS && focusS.session.status === 'done' && Date.now() - t.startedAt > 120000 ? 'stopped' : t.status)
+const recordedStatus = t => (t.status === 'running' && focusS && focusS.session.status === 'done' && Date.now() - t.startedAt > 120000 ? 'stopped' : t.status)
 const agentOf = t => { const p = tasks.get(t.parent); return p && p.kind === 'agent' ? p : null }
 
-// ───────────────────────── moving between layers
-const cam = { target: [0, 0, 0], yaw: .6, pitch: .22, dist: 520, off: [0, 0, 0], tYaw: .6, tPitch: .22, tDist: 520 }
-// The opening view frames what is in use: projects with work under way or touched in the last day
-// (the nearest handful when that is too few). Older ones lie further out: zoom out to reach them.
-function overviewDist() {
-  const near = clusters.slice().sort((a, b) => len(a.home) - len(b.home))
-  const hot = near.filter(c => c.hot), frame = hot.length >= 5 ? hot : near.slice(0, Math.max(hot.length, Math.min(6, near.length)))
-  return Math.max(150, Math.max(0, ...frame.map(c => len(c.home) + c.radius)) * 2.25)
+// Replay is local to this view. Never execute a call or change its recorded status.
+let replay = null
+const smooth = x => { const t = Math.max(0, Math.min(1, x)); return t * t * (3 - 2 * t) }
+const taskStatus = t => replay && replay.time < t.finish ? 'running' : recordedStatus(t)
+function playbackControls() {
+  $('playback').hidden = level !== 3 || !chain.length
+  $('play').textContent = !replay || replay.time >= replay.duration ? '▶ REPLAY' : replay.playing ? 'Ⅱ PAUSE' : '▶ RESUME'
+  for (const id of ['seek', 'elapsed', 'speed', 'stop']) $(id).hidden = !replay
 }
-const projectDist = c => c.spread * 2.7 + 10 // close enough that the whole spiral of sessions fills the view
+function stopReplay() {
+  if (!replay) return
+  replay = null
+  mark(null)
+  playbackControls()
+  panels()
+}
+function seekReplay(time) {
+  const r = replay
+  r.time = Math.max(0, Math.min(time, r.duration))
+  if (r.time === r.duration) r.playing = false
+  let count = 0, finished = 0, main = null
+  for (const t of chain) {
+    if (t.cue > r.time) break
+    if (!t.up) main = t
+    if (t.finish <= r.time) finished++
+    count++
+  }
+  if (count !== r.count || finished !== r.finished) {
+    r.count = count; r.finished = finished
+    r.yaw = focusP.face + .3 - (main?.longitude ?? 0)
+    if (focus?.cue > r.time) mark(null)
+    if (logHover?.cue > r.time) logHover = null
+    panels()
+  }
+  $('seek').value = r.time
+  $('elapsed').textContent = `${r.time.toFixed(1)} / ${r.duration.toFixed(1)}s`
+  wake()
+}
+function stepReplay(now) {
+  if (!replay?.playing) return
+  const r = replay
+  const delta = Math.max(0, now - r.last) / 1000
+  r.last = now
+  if (deep < .95) return
+  seekReplay(r.time + delta * Number($('speed').value))
+  if (!r.playing) playbackControls()
+}
+$('play').onclick = () => {
+  if (!chain.length || level !== 3) return
+  if (!replay || replay.time === replay.duration) {
+    const { events, duration } = timeline(chain)
+    chain.forEach((t, i) => Object.assign(t, events[i]))
+    $('seek').max = duration
+    replay = { duration, playing: true }
+    mark(null); hover = logHover = null
+    seekReplay(0)
+    // Start near the first event without spinning back through every lap.
+    focusP.yaw = replay.yaw
+  } else replay.playing = !replay.playing
+  replay.last = performance.now()
+  playbackControls()
+}
+$('seek').oninput = () => {
+  if (!replay) return
+  replay.playing = false
+  seekReplay(Number($('seek').value))
+  playbackControls()
+}
+$('stop').onclick = stopReplay
+
+// ───────────────────────── moving between layers
+const cam = { target: [0, 0, 0], yaw: overviewYaw, pitch: overviewPitch, dist: 520, off: [0, 0, 0], tYaw: overviewYaw, tPitch: overviewPitch, tDist: 520 }
+const projectDist = c => c.gR * 2.12 // close enough that the whole spiral of sessions fills the view
 const SESSION_DIST = 3.9 // the star and its nearest half dozen orbits
 // what the camera is held to: it follows this as it moves, plus where zooming has leaned it
 const anchor = () => (level === 0 ? [0, 0, 0] : level === 1 ? focusC.center : level === 2 ? focusS.pos : focusP.pos)
@@ -259,20 +318,32 @@ function watch(id) {
   api('/watch', { appId: id }).then(r => { if (id && focusS && focusS.id === id && (!r || !r.ok)) { watchState = 'missing'; chrome() } })
 }
 function go(lv, ref) {
+  stopReplay()
   const was = focusS && focusS.id
   if (lv !== 2 || ref.id !== jump) jump = null // any other move calls off a jump that is under way
-  // the universe is seen from the side; a galaxy and a solar system lie flat, so they are looked down
-  // on; over a planet the view is lower, with the fleet above the curve of the world
-  if (lv !== level) cam.tPitch = [.22, .95, .72, .34][lv]
+  if (lv === 1) cam.tPitch = galaxyPitch(ref, cam.tYaw)
+  else if (lv !== level) cam.tPitch = [overviewPitch, 0, .72, .34][lv]
+  // Ease into a low orbit, with a short lateral sweep on the way in.
+  const crossing = (lv === 3) !== (level === 3) && (lv === 3 || lv === 2)
+  cam.flight = crossing && !matchMedia('(prefers-reduced-motion: reduce)').matches
+    ? { start: performance.now(), depth: deep, yaw: cam.yaw, pitch: cam.pitch, dist: cam.dist } : null
+  // Keep the departing network alive while the destination takes over input.
+  if (lv === 2 && focusP && ref === focusS) {
+    cam.departing = { planet: focusP, calls: chain }
+  } else cam.departing = null
+  pendingHover = logHover = null
+  captions.clear(); labelRects = []
   level = lv; hover = null; focus = null; selected = null; cam.off = [0, 0, 0]
-  if (lv === 0) { focusC = focusS = focusP = null; cam.tDist = overviewDist() }
+  if (lv === 0) { focusC = focusS = focusP = null; cam.tDist = overviewDist }
   else if (lv === 1) { focusC = ref; focusS = focusP = null; cam.tDist = projectDist(ref) }
   else if (lv === 2) { focusS = ref; focusC = ref.cluster; focusP = null; chain = []; cam.tDist = SESSION_DIST }
   else {
-    // the globe is turned so that the newest outpost faces you, the route trailing back across its face
+    // the globe is turned so that the newest light faces you, the route trailing back across its face
     focusP = ref; ref.face = Math.PI / 2 - cam.tYaw
+    const sunYaw = cam.tYaw - 1.89
+    ref.dusk = norm([Math.sin(sunYaw), .44, Math.cos(sunYaw)])
     for (const t of tasks.values()) if (t.prompt === ref.id) t.rel = null
-    buildChain(true); ref.yaw = ref.yawTo; cam.tDist = ORBIT_DIST
+    buildChain(true); ref.yaw = ref.yawTo
   }
   const now = focusS && focusS.id
   if (now !== was) watch(now || null)
@@ -295,7 +366,7 @@ stage.addEventListener('pointermove', e => {
   mouse = [e.offsetX, e.offsetY]
   if (!drag) return
   const dx = e.clientX - drag.x, dy = e.clientY - drag.y; moved += Math.abs(dx) + Math.abs(dy); drag = { x: e.clientX, y: e.clientY }
-  cam.tYaw -= dx * .006; cam.tPitch = Math.max(-1.2, Math.min(1.2, cam.tPitch + dy * .005))
+  cam.tYaw -= dx * .006; cam.tPitch = Math.max(-1.4, Math.min(1.4, cam.tPitch + dy * .005))
 })
 stage.addEventListener('pointerleave', () => { mouse = null })
 // A click marks a thing and a double-click goes into it. A call has nothing beneath it: marking it
@@ -314,7 +385,8 @@ function enter(hit) {
 stage.addEventListener('pointerup', () => { stage.classList.remove('drag'); drag = null })
 stage.addEventListener('click', e => {
   if (moved > 5 || e.detail > 1) return // a drag is not a click, and the second click of a double-click belongs to that
-  mark(pick(e.offsetX, e.offsetY))
+  const hit = pick(e.offsetX, e.offsetY)
+  if (hit || level !== 3) mark(hit)
 })
 stage.addEventListener('dblclick', e => { const hit = pick(e.offsetX, e.offsetY); if (hit) enter(hit) })
 // Zooming is how you change layer: far enough in and the next one opens, far enough out and it closes.
@@ -345,7 +417,7 @@ stage.addEventListener('wheel', e => {
   // Nor does any layer let the view run far past the point where the next one opens or this one closes:
   // with nothing there to open, the way back would be a long scroll that looks like nothing happening.
   const floor = level === 3 ? PLANET_R * 1.9 : level === 2 ? 1.7 : level === 1 ? projectDist(focusC) * .35 : 30
-  const roof = level === 0 ? overviewDist() * 1.6 : level === 1 ? focusC.radius * 4.6 + 90 : level === 2 ? 20 : ORBIT_DIST * 2
+  const roof = level === 0 ? overviewDist * 1.6 : level === 1 ? focusC.radius * 4.6 + 90 : level === 2 ? 20 : ORBIT_DIST * 2
   cam.tDist = Math.max(floor, Math.min(roof, cam.tDist * Math.exp(dy * .0015)))
   // where the pointer is plays no part: the view goes in on what is marked, or else on the middle of the
   // screen, and what opens is whatever lies nearest the middle
@@ -367,18 +439,33 @@ stage.addEventListener('wheel', e => {
   if (level !== was) { wheelSpent = t; wheelDir = inward; wheelWas = size }
 }, { passive: false })
 addEventListener('keydown', e => {
+  if (e.key === 'Escape' && replay && !selected) { stopReplay(); return }
+  if (e.target.closest('#playback') && e.key !== 'Escape') return
   if (e.key === 'Escape') { if (focus || selected) mark(null); else up() }
   else if (e.key === 'Enter') { const n = focus && focus.type === 'session' ? focus : focusS; if (n) openSession(n) }
 })
 const aim = type => (focus && focus.type === type ? focus : null)
 const nearest = (list, at) => { let best = null, bd = 1e9; for (const o of list) { const d = Math.hypot(o.scr[0] - at[0], o.scr[1] - at[1]); if (d < bd) { bd = d; best = o } } return best }
 
+// Clicking always uses the current hit. Hover waits for intent, including over log rows.
+let logHover = null, pendingHover = null, hoverSince = 0, hoverAt = null
+function updateHover(now) {
+  const hit = drag || cam.flight ? null : logHover || (mouse && pick(...mouse))
+  stage.classList.toggle('hot', !!hit && !logHover)
+  const travelling = mouse && hoverAt && Math.hypot(mouse[0] - hoverAt[0], mouse[1] - hoverAt[1]) > 7
+  if (keyOf(hit) !== keyOf(pendingHover) || (hit && hit !== hover && travelling)) {
+    hoverSince = now
+    hoverAt = mouse
+  }
+  pendingHover = hit
+  if (now - hoverSince >= (hit ? 165 : 115)) hover = hit
+}
 let labelRects = [] // { x, y, w, h, hit } from the last frame
 function pick(x, y) {
   for (let i = labelRects.length - 1; i >= 0; i--) { const r = labelRects[i]; if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) return r.hit } // the label on top wins
   const near = (list, reach) => { let best = null, bd = 1e9; for (const n of list) { if (!n.scr) continue; const d = Math.hypot(n.scr[0] - x, n.scr[1] - y); if (d < Math.max(reach, (n.px || 0) + 4) && d < bd) { bd = d; best = n } } return best }
-  if (level === 3) { const t = near(chain, 12); if (t) return t }
-  if (level >= 2) { const p = near(prompts.filter(p => p !== focusP), 12); if (p) return p }
+  if (level === 3) return deep > .6 ? near(chain, 12) : null
+  if (level === 2) return deep < .4 ? near(prompts, 12) : null
   if (level >= 1) { const n = near(focusC.nodes.filter(n => n !== focusS), 13); if (n) return n }
   // a project is hit anywhere inside its cluster, but only from the view of them all: once you are
   // inside one, the galaxies beyond it are scenery
@@ -409,34 +496,49 @@ function project(p) {
   return [(x / w * .5 + .5) * W, (1 - (y / w * .5 + .5)) * H, w]
 }
 // A star's colour. One at work burns in the colour of its state; the rest run from white-hot (the
-// newest session in its galaxy) down to a dull orange ember (the oldest).
-const HOT = [1, .97, .9], EMBER = [1, .56, .3]
-const starColor = n => (n.session.status !== 'done' ? lerp3([1, 1, 1], STATUS[n.session.status], .62) : lerp3(HOT, EMBER, Math.pow(n.age, .7)))
+// newest session in its galaxy) down to an orange ember (the oldest).
+const HOT = [1, .97, .9], BLUE_WHITE = [.81, .92, 1], EMBER = [1, .56, .3]
+const starColor = (n, hot = HOT) => (n.session.status !== 'done' ? lerp3([1, 1, 1], STATUS[n.session.status], .62) : lerp3(hot, EMBER, Math.pow(n.age, .7)))
 
 function frame(now) {
   requestAnimationFrame(frame)
   // with nothing going on, every other frame is enough
-  if (now - awake > 2500 && (skip = !skip)) return
+  if (!replay?.playing && now - awake > 2500 && (skip = !skip)) return
   const raw = (now - last) / 1000, dt = Math.max(0, Math.min(.05, raw)); last = now; frameDt = dt // never backwards, whatever the clock does
   if (!W || !H) return
   // a machine that cannot keep up draws fewer pixels instead of fewer frames
   slowFrames = raw > .034 && raw < .5 ? slowFrames + 1 : Math.max(0, slowFrames - 2)
   if (slowFrames > 90 && quality > 1) { quality = Math.max(1, quality - .5); slowFrames = 0; resize() }
-  if (!drag && level === 0) cam.tYaw += dt * .02 // only the overview drifts: inside a project the labels hold still
+  if (!drag && level === 0) cam.tYaw += dt * .009 * Math.cos(now * .00009) // only the overview drifts: inside a project the labels hold still
   const time = now / 1000, ease = 1 - Math.exp(-dt * 7)
-  deep = lerp(deep, level === 3 ? 1 : 0, 1 - Math.exp(-dt * 2.4))
+  stepReplay(now)
+  const flight = cam.flight
+  const progress = flight ? Math.max(0, Math.min(1, (now - flight.start) / (level === 3 ? 1450 : 950))) : 1
+  const glide = progress * progress * (3 - 2 * progress)
+  deep = lerp(flight ? flight.depth : deep, level === 3 ? 1 : 0, flight ? glide : 1 - Math.exp(-dt * 3.5))
+  if (flight && progress === 1) cam.flight = null
   if (focusS !== sunOf) { sunOf = focusS; sunAmt = 0 }
   sunAmt = lerp(sunAmt, level >= 2 ? 1 : 0, 1 - Math.exp(-dt * 3))
 
   // everything finds its place: galaxies drift, then each layer's bodies are stepped on their springs
   drift(dt)
   for (const c of clusters) { c.lay ||= v => tilt(c, v); for (const n of c.nodes) stepBody(n, dt, c.center, c.lay) }
-  if (level >= 2) for (const p of prompts) { placePrompt(p, dt); stepBody(p, dt, focusS.pos) }
-  if (level === 3) {
-    // the globe turns to keep the newest outpost facing you; everything on and round it turns with it
-    focusP.yaw = lerp(focusP.yaw ?? focusP.yawTo, focusP.yawTo, 1 - Math.exp(-dt * 2))
-    const spin = v => rotY(focusP.yaw, v)
-    for (const t of chain) { stepBody(t, dt, focusP.pos, spin); t.dir = spin(t.fly) }
+  if (level >= 2) for (const p of prompts) {
+    placePrompt(p, dt); stepBody(p, dt, focusS.pos)
+    const radius = planetOf(p).radius
+    p.rad = lerp(p.rad ?? radius, radius, ease)
+  }
+  if (deep < .001) cam.departing = null
+  const planet = focusP || cam.departing?.planet
+  const calls = cam.departing?.calls || chain
+  // Use the mesh's exact radius, including its birth animation, for every layer.
+  const scale = planet ? scene.planetRadius(planet, deep) / PLANET_R : 1
+  if (planet) {
+    // the globe turns to keep the newest light facing you; everything on and round it turns with it
+    const yaw = replay ? replay.yaw : planet.yawTo
+    planet.yaw = lerp(planet.yaw, yaw, 1 - Math.exp(-dt * (replay ? 7 : 2)))
+    const spin = v => rotY(planet.yaw, v).map(x => x * scale)
+    for (const t of calls) stepBody(t, dt, planet.pos, spin)
   }
 
   // the camera stays with what is in focus, wherever that has moved to; distance eases by ratio, so
@@ -445,9 +547,22 @@ function frame(now) {
   cam.yaw = lerp(cam.yaw, cam.tYaw, 1 - Math.exp(-dt * 5)); cam.pitch = lerp(cam.pitch, cam.tPitch, 1 - Math.exp(-dt * 5))
   const wasDist = cam.dist
   cam.dist = Math.exp(lerp(Math.log(cam.dist), Math.log(cam.tDist), k))
+  if (flight) {
+    const sweep = Math.sin(glide * Math.PI) * (level === 3 ? 1 : .55)
+    cam.yaw = lerp(flight.yaw, cam.tYaw, glide) - .48 * sweep
+    cam.pitch = lerp(flight.pitch, cam.tPitch, glide) + .09 * sweep
+    cam.dist = Math.exp(lerp(Math.log(flight.dist), Math.log(cam.tDist), glide))
+  }
   // The pan closes at least as fast as the zoom does. Otherwise a deep zoom magnifies whatever distance
   // is still left to travel, and the thing being zoomed into swings off the screen before it comes back.
-  const pace = (1 - k) * Math.min(1, cam.dist / wasDist)
+  let pace = (1 - k) * Math.min(1, cam.dist / wasDist)
+  if (flight) {
+    // On departure, pull away from the globe before panning to the star.
+    // Apply only this frame's share of the remaining pan, independent of frame rate.
+    const remaining = level === 2 ? 1 - smooth((progress - .28) / .72) : (1 - glide) ** 2
+    pace = remaining / Math.max(.000001, flight.remaining ?? 1) * Math.min(1, cam.dist / wasDist)
+    flight.remaining = remaining
+  }
   // What the view is held to can itself be carried somewhere: a session moves when its project's
   // sessions are reordered, a planet creeps along its orbit. The view is carried with it, exactly, so
   // what you are looking at stays put on screen while the layers above rearrange themselves.
@@ -462,74 +577,84 @@ function frame(now) {
 
   for (const c of clusters) { c.scr = project(c.center); c.scrR = c.scr ? Math.max(18, c.gR * .8 * cssPx / c.scr[2]) : 0 }
 
-  const nodeData = scene.spriteBuf(sessions.length + prompts.length + chain.length * 2 + THOUGHTS * 4 + 8), lineData = scene.lineBuf(chain.length * 4 + 8)
-  let o = 0, lo = 0
+  const nodeData = scene.spriteBuf(sessions.length + prompts.length + calls.length * (LIGHTS + 2) + THOUGHTS * Math.max(4, thought.clouds.length + 1) + 8)
+  let o = 0
   const put = (p, c, a, size, phase, kind = 1) => { nodeData[o++] = p[0]; nodeData[o++] = p[1]; nodeData[o++] = p[2]; nodeData[o++] = c[0]; nodeData[o++] = c[1]; nodeData[o++] = c[2]; nodeData[o++] = a; nodeData[o++] = size; nodeData[o++] = phase; nodeData[o++] = kind }
-  // a link is drawn out from the older end as the newer one grows in
-  const link = (from, to, g, c, a) => {
-    const t = Math.min(1, g)
-    lineData[lo++] = from[0]; lineData[lo++] = from[1]; lineData[lo++] = from[2]; lineData[lo++] = c[0]; lineData[lo++] = c[1]; lineData[lo++] = c[2]; lineData[lo++] = a
-    lineData[lo++] = lerp(from[0], to[0], t); lineData[lo++] = lerp(from[1], to[1], t); lineData[lo++] = lerp(from[2], to[2], t); lineData[lo++] = c[0]; lineData[lo++] = c[1]; lineData[lo++] = c[2]; lineData[lo++] = a
-  }
-
   // stars: the newer the session, the bigger and brighter; the one you are inside has become the sun
   for (const n of sessions) {
     const s = n.session, live = s.status !== 'done', mine = n.cluster === focusC, fade = Math.pow(n.age, .6)
     let px, a
     if (level === 0) { px = 0; a = 0 } // from out here a galaxy is only itself; its stars come out when you go into it
     else if (!mine) { px = 0; a = 0 } // only the galaxy you are in shows its stars
-    else if (level === 1) { px = live ? 13 : lerp(11, 5, fade); a = live ? 1 : lerp(1, .42, fade) }
+    else if (level === 1) { px = live ? 12 : lerp(9, 5.5, fade); a = live ? 1 : lerp(1, .65, fade) }
     else { px = n === focusS ? 0 : 3.6; a = n === focusS ? 0 : level === 2 ? .4 : .2 }
     n.px = lerp(n.px, px, ease); n.alpha = lerp(n.alpha, a, ease)
     // only a session that is working breathes; one waiting on you or idle holds still
     const beat = s.status === 'running' ? (.5 + .5 * Math.sin(time * 4 + n.phase)) * .25 : 0
     // a star that is not showing (hidden on this layer, or not yet grown) is not drawn at all
     const size = world(n.px * swell(n.grow) * (1 + beat)), shown = n.alpha * Math.min(1, n.grow * 2)
-    if (size > 1e-6 && shown > .004) put(n.pos, starColor(n), shown, size, n.phase || 0)
+    if (size > 1e-6 && shown > .004) put(n.pos, starColor(n, BLUE_WHITE), shown, size, n.phase || 0)
     n.scr = n.grow > .02 ? project(n.pos) : null
   }
   // planets: scene.js draws the worlds; here, how big each is, how plainly it shows, where it is on screen
   if (level >= 2) for (const p of prompts) {
-    const k = planetOf(p), live = promptLive(p)
-    p.rad = lerp(p.rad ?? k.radius, k.radius, ease)
-    p.alpha = lerp(p.alpha, level === 3 ? (p === focusP ? 1 : 0) : .5 + .5 * Math.exp(-p.k / 10), ease)
+    const live = promptLive(p)
+    const brightness = .5 + .5 * Math.exp(-p.k / 10)
+    p.alpha = lerp(p.alpha, p === planet ? lerp(brightness, 1, deep) : brightness, ease)
+    p.opacity = p === planet ? 1 : 1 - smooth(deep)
+    for (const scar of p.scars) {
+      const t = scar.call
+      const clock = p === focusP ? replay?.time : undefined
+      const target = fractureStrength(t, clock)
+      if (clock != null) t.fracture = target
+      else t.fracture = lerp(t.fracture ?? (p === focusP ? 0 : 1), target, ease)
+    }
     p.scr = p.grow > .02 ? project(p.pos) : null
     p.px = p.scr ? Math.max(3.5, p.rad * swell(p.grow) * cssPx / p.scr[2]) : 0
     // a world whose prompt is being worked on glows, and the glow breathes
-    if (live && level === 2) put(p.pos, STATUS.running, .55 * Math.min(1, p.grow * 2), p.rad * swell(p.grow) * (6.5 + Math.sin(time * 4) * .9), 0, 3)
+    if (live && p !== planet) put(p.pos, STATUS.running, .55 * p.opacity * Math.min(1, p.grow * 2), p.rad * swell(p.grow) * (6.5 + Math.sin(time * 4) * .9), 0, 3)
   }
   // is this point hidden by the planet you are in orbit round?
   const behind = p => {
-    const C = focusP.pos, dx = p[0] - eye[0], dy = p[1] - eye[1], dz = p[2] - eye[2], L = Math.hypot(dx, dy, dz) || 1
+    const C = planet.pos, dx = p[0] - eye[0], dy = p[1] - eye[1], dz = p[2] - eye[2], L = Math.hypot(dx, dy, dz) || 1
     const ox = C[0] - eye[0], oy = C[1] - eye[1], oz = C[2] - eye[2], along = (ox * dx + oy * dy + oz * dz) / L
-    return along > 0 && along < L && ox * ox + oy * oy + oz * oz - along * along < (PLANET_R * deep * .98) ** 2
+    return along > 0 && along < L && ox * ox + oy * oy + oz * oz - along * along < (PLANET_R * scale * .997) ** 2
   }
-  // outposts and satellites: a model for each call (scene.js), a light in the colour of its kind, a beacon lit while it runs
-  if (level === 3) for (const t of chain) {
+  const reveal = smooth((deep - .18) / .76)
+  const inspect = level === 3 ? hover || focus : null
+  const branch = inspect?.kind === 'agent' ? inspect : inspect?.up
+  const point = [0, 0, 0]
+  if (planet) for (const t of calls) {
     const st = taskStatus(t), run = st === 'running'
     const c = st === 'error' ? STATUS.error : st === 'stopped' ? STATUS.stopped : CAT[t.cat]
-    // the newest outpost is the largest and the route tapers back from it; a launch pad (an agent) is larger than its satellites
-    let L = t.up ? (t.kind === 'agent' ? .82 : .56) : Math.max(t.kind === 'agent' ? 1 : 0, .7 + .22 * Math.exp(-t.k / 12)) + (t.k === 0 ? .08 : 0)
-    t.len = lerp(t.len ?? S_STEP * .6 * L, S_STEP * .6 * L, ease); t.col = c
-    const beat = run ? .5 + .5 * Math.sin(time * 5 + t.phase) : 0, g = Math.min(1, t.grow * 2) * deep
-    t.lit = run ? .5 + beat : 0
-    t.scr = t.grow > .02 && !behind(t.pos) ? project(t.pos) : null // what is behind the planet has no label and cannot be clicked
-    t.px = t.scr ? Math.max(4, t.len * .5 * swell(t.grow) * cssPx / t.scr[2]) : 0
-    const far = t.up ? .7 : .5 + .5 * Math.exp(-t.k / 40) // a squadron is quieter than the main fleet
-    put(t.pos, c, (run ? .42 : st === 'stopped' ? .08 : .2) * far * g, t.len * (run ? 2.3 + beat * .5 : 2.1), t.phase, 3)
-    if (run) { const out = norm(sub(t.pos, focusP.pos)), h = t.len * (t.model === 'post' ? .5 : .3); put([t.pos[0] + out[0] * h, t.pos[1] + out[1] * h, t.pos[2] + out[2] * h], [.7, .9, 1], .5 * g, t.len * (.34 + beat * .16), t.phase, 4) }
-    // the route is a pale line from outpost to outpost; a string of satellites is joined by a finer one, in its own colour, down to its pad
-    if (t.prev) link(t.prev.pos, t.pos, t.grow, t.up ? c : [.86, .9, 1], (t.up ? (run ? .8 : .42) : .5 * far) * Math.min(1, t.prev.grow) * deep)
+    const beat = run ? .5 + .5 * Math.sin(time * 4 + t.phase) : 0
+    const active = t === focus || t === inspect || t === branch || (branch && t.up === branch)
+    const growth = t.progress = replay ? smooth((replay.time - t.cue) / .35) : t.grow
+    t.emphasis = lerp(t.emphasis ?? 1, active ? 1.45 : branch ? .32 : 1, ease)
+    const gain = t.gain = reveal * growth * t.emphasis * (st === 'stopped' ? .36 : 1)
+    t.scr = gain > .001 && !behind(t.pos) ? project(t.pos) : null
+    t.px = t.scr ? Math.max(4, .013 * cssPx / t.scr[2]) : 0
+    if (!t.scr) continue
+    const size = scale * (t.kind === 'agent' ? .105 : t.up ? .052 : .076) * (1 + beat * .4)
+    put(t.pos, c, gain * (.31 + beat * .45), size * 1.42, t.phase, 5)
+    put(t.pos, c, gain * (1.55 + beat), size * .45, t.phase, 4)
+    if (!t.up && t.city) {
+      const cs = Math.cos(planet.yaw), sn = Math.sin(planet.yaw)
+      for (let i = 0; i < t.city.length; i++) {
+        const v = t.city[i]
+        point[0] = planet.pos[0] + scale * (cs * v[0] - sn * v[2])
+        point[1] = planet.pos[1] + scale * v[1]
+        point[2] = planet.pos[2] + scale * (sn * v[0] + cs * v[2])
+        put(point, i % 3 ? c : [1, .79, .48], gain * .95, scale * (.006 + .002 * (i % 4)), t.phase, 2)
+      }
+    }
   }
 
-  // Thinking: the turn is under way and no call is running, so Claude is working out what to do next.
-  // The site of the next outpost is being surveyed: rings of light turn on the ground where it will
-  // stand, and sparks climb a beam over it. When the call arrives its outpost rises there and the
-  // light is drawn into it, until the survey is gone. The next stretch of thinking marks a new site.
+  // Sparks gather at the next site while Claude is thinking.
   const thinks = thinking()
   if (thinks !== thought.was) { thought.was = thinks; panels() }
   thought.scr = null
-  if (level !== 3) { thought.clouds.length = 0; thought.live = null }
+  if (level !== 3 || replay) { thought.clouds.length = 0; thought.live = null }
   else {
     if (thinks && !thought.live) { const [at, fly] = focusP.next, up = norm(at); thought.clouds.push(thought.live = { rel: at, e1: fly, e2: cross(up, fly), up, amt: 0, seed: (now % 1000) / 10, feed: null }) }
     const live = thought.live
@@ -547,7 +672,7 @@ function frame(now) {
         const rad = [1, .6, .1][ring] * open * (1 + (ring ? 0 : .06 * Math.sin(time * 2.2))), rise = ring === 2 ? ((time * .45 + i * .137) % 1) * open * 2.4 : open * .06
         const cr = Math.cos(a) * rad, sr = Math.sin(a) * rad
         const q = rotY(focusP.yaw, [c.rel[0] + c.e1[0] * cr + c.e2[0] * sr + c.up[0] * rise, c.rel[1] + c.e1[1] * cr + c.e2[1] * sr + c.up[1] * rise, c.rel[2] + c.e1[2] * cr + c.e2[2] * sr + c.up[2] * rise])
-        let p = [focusP.pos[0] + q[0], focusP.pos[1] + q[1], focusP.pos[2] + q[2]]
+        let p = [focusP.pos[0] + scale * q[0], focusP.pos[1] + scale * q[1], focusP.pos[2] + scale * q[2]]
         let alpha = [.5, .42, .7][ring] * c.amt * (ring === 2 ? 1 - rise / (open * 2.4) : 1), size = [6, 5, 7][ring]
         if (c.feed) {
           // each light leaves in turn, slowly at first and then fast, curling round as it falls in
@@ -556,17 +681,17 @@ function frame(now) {
           p = [to[0] + (dx * cs - dz * sn) * (1 - e), to[1] + dy * (1 - e), to[2] + (dx * sn + dz * cs) * (1 - e)]
           size *= 1 - e * .75; alpha *= 1 - e * e * e; alpha *= 1 + e * 1.2 * (1 - e) // it brightens as it packs together, then is gone
         }
-        put(p, [[.55, .8, 1], [.7, .6, 1], [.85, .95, 1]][ring], alpha, world(size), a, 2)
+        put(p, [[.55, .8, 1], [.7, .6, 1], [.85, .95, 1]][ring], alpha * reveal, world(size), a, 2)
       }
     }
   }
 
   scene.render({
-    time, dt, eye, dist: cam.dist, pxScale, level, deep, clusters, focusC, focusP, prompts, chain, hover, status: STATUS, nSprite: o / 10, nLine: lo / 7,
+    time, dt, eye, dist: cam.dist, pxScale, level, deep, clusters, focusC, focusP: planet, prompts, chain: calls, scale, hover, status: STATUS, nSprite: o / 10,
     sun: level >= 2 && focusS ? { pos: focusS.pos, color: starColor(focusS), amt: sunAmt, live: focusS.session.status === 'running' } : null,
   })
 
-  if (mouse && !drag) { const h = pick(mouse[0], mouse[1]); if (h !== hover) { hover = h; stage.classList.toggle('hot', !!h) } }
+  updateHover(now)
   drawHud(now)
 }
 const THOUGHTS = 45, FEED_S = 1.1
@@ -575,7 +700,7 @@ let busy = false, frameDt = .016
 // Is Claude thinking in the prompt on screen? Its turn is under way, it is the newest prompt, and nothing
 // it started is still running. A turn left hanging by a session that has since gone quiet does not count.
 function thinking() {
-  if (level !== 3 || !busy || !focusP || focusP.k !== 0 || chain.some(t => t.status === 'running')) return false
+  if (replay || level !== 3 || !busy || !focusP || focusP.k !== 0 || chain.some(t => t.status === 'running')) return false
   if (focusS.session.status === 'running') return true
   let lastAt = focusP.at
   for (const t of chain) lastAt = Math.max(lastAt, t.endedAt || t.startedAt)
@@ -585,33 +710,9 @@ const lerp3 = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2],
 
 // ───────────────────────── labels: only what belongs to the layer you are on
 const F = (px, w = 600) => `${w} ${px}px ui-monospace, "SF Mono", Menlo, monospace`
-let placed = [], sticky = new Set(), nextSticky = new Set(), named = new Set()
-const keyOf = h => h.id || h.project.path
-const stuck = h => (sticky.has(keyOf(h)) ? 0 : 1) // sorts labels already on screen first, so they do not trade places
+const captions = new Map()
+const keyOf = o => o && (o.id ?? o.project.path)
 const clipText = (t, n) => (t.length > n ? t.slice(0, n - 1) + '…' : t)
-// parts: [{ text, color }]. Returns false when it would sit on another label.
-function label(parts, x, y, o = {}) {
-  const font = o.font || F(11), pad = o.pad ?? 6, h = o.h ?? 17
-  ctx.font = font
-  const widths = parts.map(p => ctx.measureText(p.text).width), w = Math.ceil(widths.reduce((a, b) => a + b, 0)) + pad * 2
-  if (o.center) x -= w / 2
-  if (o.left) x -= w
-  x = Math.max(2, Math.min(W - w - 2, x))
-  const r = { x, y: y - h / 2, w, h }
-  if (!o.force && placed.some(q => r.x < q.x + q.w + 5 && r.x + r.w + 5 > q.x && r.y < q.y + q.h + 3 && r.y + r.h + 3 > q.y)) return false
-  ctx.globalAlpha = o.alpha ?? 1
-  ctx.fillStyle = o.bg || 'rgba(6,16,42,.72)'; ctx.fillRect(r.x, r.y, w, h)
-  if (o.border) { ctx.strokeStyle = o.border; ctx.lineWidth = 1; ctx.strokeRect(r.x + .5, r.y + .5, w - 1, h - 1) }
-  ctx.textBaseline = 'middle'
-  let tx = r.x + pad
-  parts.forEach((p, i) => { ctx.fillStyle = p.color || '#e6efff'; ctx.fillText(p.text, tx, y + .5); tx += widths[i] })
-  ctx.globalAlpha = 1
-  placed.push(r)
-  if (o.hit) { labelRects.push({ ...r, hit: o.hit }); named.add(o.hit); if (!o.over) nextSticky.add(keyOf(o.hit)) }
-  return true
-}
-// beside its dot: to the right, or to the left when that spot is taken. A label fades in with its dot.
-const beside = (parts, n, o) => n.scr && n.grow > .5 && (label(parts, n.scr[0] + n.px + 6, n.scr[1], { alpha: Math.min(1, (n.grow - .5) * 2), ...o }) || label(parts, n.scr[0] - n.px - 6, n.scr[1], { alpha: Math.min(1, (n.grow - .5) * 2), ...o, left: true }))
 const ago = ms => { const m = Math.floor(Math.max(0, ms) / 60000); return m < 1 ? 'now' : m < 60 ? `${m}m` : m < 2880 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d` }
 const took = t => { const ms = (t.endedAt || Date.now()) - t.startedAt; return ms < 1000 ? `${Math.max(0, ms)}ms` : ms < 60000 ? `${t.endedAt ? (ms / 1000).toFixed(1) : Math.floor(ms / 1000)}s` : `${Math.floor(ms / 60000)}m${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}s` }
 // A call's full text. Its row title is the first stretch of this wherever it can be, so that an opened
@@ -640,17 +741,136 @@ function fitOpened(r) {
 const did = p => (p.calls || p.agents ? `${plural(p.calls || 0, 'call')}${p.agents ? ` · ${plural(p.agents, 'agent')}` : ''}` : promptLive(p) ? 'thinking' : 'answered')
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
 
-// What the pointer is on, and what is marked, are always named. Those names are drawn last, over the
-// rest, and take no part in the layout: pointing at one thing never moves or hides another's label.
-const OVER = { force: true, over: true, bg: 'rgba(6,16,42,.94)' }
-const lit = o => o === hover || o === focus
-const wanted = type => [focus, hover].filter((o, i, a) => o && o.type === type && o.scr && !named.has(o) && a.indexOf(o) === i)
-function projectLabel(c, alpha, over) {
-  if (!c.scr || c.grow < .5 || c.scr[0] < -60 || c.scr[0] > W + 60 || c.scr[1] < -20 || c.scr[1] > H + 20) return
-  const parts = [{ text: c.project.name }, { text: `  ${c.project.sessions.length}`, color: '#6b82b0' }]
-  if (c.running) parts.push({ text: `  ● ${c.running}`, color: STATUS_CSS.running })
-  if (c.waiting) parts.push({ text: `  ◆ ${c.waiting}`, color: STATUS_CSS.waiting })
-  label(parts, c.scr[0], c.scr[1] + Math.min(80, c.scrR * .75) + 12, { center: true, alpha: (lit(c) ? 1 : alpha) * Math.min(1, (c.grow - .5) * 2), border: `rgba(${css(c.waiting ? STATUS.waiting : c.running ? STATUS.running : c.tint)},${lit(c) || c.running || c.waiting ? .9 : .45})`, hit: c, ...over })
+// Caption dimensions depend only on the viewport. The two columns share a
+// vertical layout, with extra space reserved for an inspected object.
+function captionText(o, latest) {
+  if (level === 0) {
+    const status = o.waiting ? 'waiting' : o.running ? 'running' : 'done'
+    return [o.project.name, plural(o.project.sessions.length, 'session') + (status === 'done' ? '' : status === 'waiting' ? ' · needs you' : ' · running'), STATUS_CSS[status]]
+  }
+  if (level === 1) {
+    const s = o.session
+    return [s.title, s.status === 'done' ? ago(Date.now() - s.ranAt) : s.status === 'waiting' ? 'needs you' : 'running', STATUS_CSS[s.status]]
+  }
+  if (level === 2) {
+    const live = promptLive(o)
+    return [o.text, did(o) + (o.failed ? ' · ' + o.failed + ' failed' : live ? ' · running' : ''), o.failed ? STATUS_CSS.error : live ? STATUS_CSS.running : STATUS_CSS.done]
+  }
+  const prefix = o === focus ? 'SELECTED  ' : o === latest ? (replay ? 'REPLAY  ' : 'LATEST  ') : ''
+  return [prefix + toolName(o.name), o.label || taskStatus(o), taskStatus(o) === 'error' ? STATUS_CSS.error : CAT_CSS[o.cat]]
+}
+
+function mapLabels(objects, latest = null) {
+  const width = Math.min(218, Math.floor(W * .27)), height = 38, gap = height + 12
+  const inset = Math.min(36, Math.round(W * .035)), top = 9 + height / 2, bottom = H - 29 - height / 2
+  const capacity = Math.max(1, Math.min(5, 1 + Math.floor((bottom - top) / gap)))
+  const columns = [[], []]
+  const inside = o => o?.scr && o.grow > .1 && o.scr[0] > 0 && o.scr[0] < W && o.scr[1] > 0 && o.scr[1] < H - 21
+  const busy = o => level === 0 ? o.running || o.waiting : level === 1 ? o.session.status !== 'done' : level === 2 && promptLive(o)
+  const rank = o => level === 0 ? o.scr[2] : level === 1 ? o.rank : o.k
+  const pinnedCall = level === 3 ? focus : null
+  const priority = o => o === pinnedCall ? -1 : o === hover ? 0 : o === focus ? 1 : busy(o) ? 2 : 3
+  const visible = objects.filter(o => o === pinnedCall || inside(o)).sort((a, b) => priority(a) - priority(b) ||
+    Number(captions.get(keyOf(b))?.base || false) - Number(captions.get(keyOf(a))?.base || false) || rank(a) - rank(b))
+  for (const c of captions.values()) c.wanted = false
+  for (const o of visible) {
+    const key = keyOf(o), old = captions.get(key), attached = inside(o)
+    // Keep the selected caption when its light turns behind the planet.
+    // Only the leader needs a visible endpoint.
+    const point = attached ? o.scr : old?.point ?? [W * .35, H / 2]
+    const x = point[0]
+    // A band around the middle keeps a drifting object on the same side.
+    const center = level === 3 ? focusP.scr?.[0] ?? W / 2 : W / 2
+    const band = level === 3 ? 14 : W * .055
+    let side = old && (o === pinnedCall || Math.abs(x - center) < band) ? old.side : Number(x >= center)
+    if (level === 3 && columns[side].length >= capacity) side = 1 - side
+    const column = columns[side], extra = priority(o) < 2 && !old?.base
+    // Keep the body itself accessible when it passes under a caption column.
+    const under = Math.min(x, W - x) < inset + width + 12
+    if (under && priority(o) > 1 && level !== 3) continue
+    if (old && old.side !== side && old.alpha > .05) continue
+    const base = !extra && column.filter(c => c.base).length < Math.max(1, capacity - 1)
+    if (column.length >= capacity || (!extra && !base)) continue
+    const c = old || { alpha: 0, accent: 0 }
+    const targetY = point[1] + (under ? (point[1] < H / 2 ? gap : -gap) : 0)
+    Object.assign(c, { o, side, base, targetY, wanted: true, point, attached, text: captionText(o, latest) })
+    captions.set(key, c); column.push(c)
+  }
+  for (const column of columns) {
+    // Pack regular captions first. Leave a free spot so a hover does not
+    // displace an entire column, especially while the pointer is on a caption.
+    const base = column.filter(c => c.base).sort((a, b) => a.targetY - b.targetY)
+    let y = capacity > 1 && level !== 3 ? top + gap : top
+    for (const c of base) { c.goal = Math.max(c.targetY, y); y = c.goal + gap }
+    y = bottom
+    for (let i = base.length - 1; i >= 0; i--) {
+      base[i].goal = Math.min(base[i].goal, y)
+      y = base[i].goal - gap
+    }
+    const occupied = base.map(c => c.goal)
+    for (const c of column) {
+      if (!c.base) {
+        const target = Math.min(bottom, Math.max(top, c.targetY))
+        const slots = [target, top, bottom, ...occupied.flatMap(v => [v - gap, v + gap])]
+        const free = slots.filter(v => v >= top && v <= bottom && occupied.every(other => Math.abs(other - v) >= gap - .1))
+        c.goal = free.sort((a, b) => Math.abs(a - target) - Math.abs(b - target))[0] ?? top
+        occupied.push(c.goal)
+      }
+      c.y = lerp(c.y ?? c.goal, c.goal, 1 - Math.exp(-frameDt * 11))
+    }
+  }
+  const layerAlpha = level === 3 ? smooth((deep - .78) / .22) : level === 2 ? 1 - smooth(deep / .55) : 1
+  const drawn = [], entries = [...captions.values()]
+  for (const [key, c] of captions) {
+    const on = c.wanted, lit = c.o === hover || c.o === focus || level === 3
+    // If a slot is being reused, fade out its old text before painting new text.
+    const blocked = on && c.o !== pinnedCall && entries.some(other => other !== c && other.side === c.side &&
+      Math.abs(other.y - c.y) < height + 2 && other.alpha > .08 && (!other.wanted || priority(other.o) < priority(c.o)))
+    c.alpha = lerp(c.alpha, on && !blocked ? 1 : 0, 1 - Math.exp(-frameDt * (on ? 10 : 15)))
+    c.accent = lerp(c.accent, lit ? 1 : 0, 1 - Math.exp(-frameDt * 11))
+    if (!on && c.alpha < .012) { captions.delete(key); continue }
+    const opacity = layerAlpha * c.alpha * smooth(c.o.grow * 2)
+    if (opacity < .01) continue
+    const [x, y] = c.point, dir = c.side ? 1 : -1
+    const left = c.side ? W - inset - width : inset, edge = c.side ? left : left + width
+    drawn.push({ c, left, edge, opacity })
+    if (!c.attached) continue
+    const tint = c.text[2]
+    const bend = Math.min(Math.abs(edge - x) * .6, Math.abs(c.y - y) + 10)
+    ctx.globalAlpha = opacity * (.46 + .37 * c.accent)
+    ctx.strokeStyle = tint; ctx.lineWidth = 1
+    ctx.beginPath(); ctx.moveTo(x, y)
+    if ((edge - x) * dir > 0) ctx.lineTo(x + dir * bend, c.y)
+    else ctx.lineTo(edge - dir * 12, y)
+    ctx.lineTo(edge, c.y); ctx.stroke()
+    ctx.fillStyle = tint; ctx.beginPath(); ctx.arc(x, y, 2, 0, 2 * Math.PI); ctx.fill()
+  }
+  // Draw text over all the lines. Clip by measured width, including wide glyphs.
+  const fit = text => {
+    text = text.trim().replace(/\s+/g, ' ')
+    if (ctx.measureText(text).width <= width - 22) return text
+    let lo = 0, hi = text.length
+    while (hi - lo > 1) {
+      const mid = Math.floor((lo + hi) / 2)
+      if (ctx.measureText(text.slice(0, mid) + '…').width <= width - 22) lo = mid
+      else hi = mid
+    }
+    return text.slice(0, lo) + '…'
+  }
+  ctx.textBaseline = 'middle'
+  for (const { c, left, edge, opacity } of drawn) {
+    const [title, info, tint] = c.text
+    ctx.globalAlpha = opacity
+    ctx.fillStyle = 'rgba(4,10,25,.84)'
+    ctx.beginPath(); ctx.roundRect(left, c.y - height / 2, width, height, 4); ctx.fill()
+    ctx.fillStyle = tint; ctx.fillRect(edge - 1, c.y - 12, 2, 24)
+    ctx.fillStyle = `rgb(${220 + 35 * c.accent}, ${232 + 23 * c.accent}, 255)`; ctx.font = F(11)
+    ctx.fillText(fit(title), left + 10, c.y - 7)
+    ctx.fillStyle = tint; ctx.font = F(10)
+    ctx.fillText(fit(info), left + 10, c.y + 8)
+    if (c.wanted && opacity > .3) labelRects.push({ x: left, y: c.y - height / 2, w: width, h: height, hit: c.o })
+  }
+  ctx.globalAlpha = 1
 }
 // A ring that says something is so (running, failed, selected) eases in when that becomes true and
 // eases out when it stops being true: it closes in to its place, and widens as it fades away.
@@ -678,6 +898,10 @@ function reticles(now) {
     if (!f && !h && m.f < .02 && m.h < .02) { marks.delete(o); continue }
     if (!o.scr) continue
     const [x, y] = o.scr, R = o.type === 'cluster' ? Math.max(22, o.scrR * .95) : Math.max(11, (o.px || 0) + 7)
+    if (o.type === 'task') {
+      if (level === 3) ringAt(o.scr, R + (1 - m.f) * 2, CAT[o.cat], Math.max(m.f, m.h * .68), 1.2)
+      continue
+    }
     if (m.h > .02) { ctx.strokeStyle = `rgba(200,220,255,${.75 * m.h})`; ctx.lineWidth = 1.2; arcs(x, y, R + (1 - m.h) * 5, 4, .5, .7854) }
     if (m.f < .02) continue
     const t = (now - m.at) / 1000, u = Math.min(1, t / .42), back = 1 + 2.7 * (u - 1) ** 3 + 1.7 * (u - 1) ** 2 // closes in a little too far, then settles
@@ -701,7 +925,7 @@ function ringAt(scr, r, color, a, w = 1) { ctx.strokeStyle = `rgba(${css(color)}
 
 function drawHud(now) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H)
-  placed = []; labelRects = []; sticky = nextSticky; nextSticky = new Set(); named = new Set()
+  labelRects = []
 
   // a ring where a session just made a call
   for (let i = rings.length - 1; i >= 0; i--) {
@@ -721,86 +945,36 @@ function drawHud(now) {
       if (!c.scr || h < .02) continue
       const g = Math.min(1, c.grow) * h
       const r = c.scrR * .95 * swell(c.grow) + (1 - h) * (on ? 10 : 18) + (c.running ? Math.sin(now / 420 + c.seed) * 1.5 : 0) // it breathes only while something runs
-      ringAt(c.scr, r, c.hc, .75 * g, 1.5); ringAt(c.scr, r + 3, c.hc, .18 * g, 5)
+      ringAt(c.scr, r, c.hc, .54 * g, 1)
     }
-    const order = clusters.filter(c => c.scr).sort((a, b) => (b.running + b.waiting > 0) - (a.running + a.waiting > 0) || stuck(a) - stuck(b) || a.scr[2] - b.scr[2]) // the busy ones get their label first
-    for (const c of order) projectLabel(c, Math.max(.35, Math.min(1, 1.4 - Math.abs(c.scr[2] - cam.dist) / cam.dist)))
-    for (const c of wanted('cluster')) projectLabel(c, 1, OVER)
+    mapLabels(clusters)
   } else if (level === 1) {
-    // names go to the newest first, so those are the ones you can read
-    const list = focusC.nodes.filter(n => n.scr).sort((a, b) => a.rank - b.rank)
-    const name = (n, over) => {
-      const s = n.session, live = s.status !== 'done'
-      const parts = [{ text: clipText(s.title, 34), color: live || n.rank < 3 ? '#fff' : '#c3d2f2' }, { text: `  ${live ? (s.status === 'waiting' ? 'needs you' : 'running') : ago(Date.now() - s.ranAt)}`, color: STATUS_CSS[s.status] }]
-      return beside(parts, n, { font: F(n.rank < 3 || live ? 10.5 : 9.5), h: 16, hit: n, border: live || lit(n) ? `rgba(${css(STATUS[s.status])},.6)` : undefined, ...over })
-    }
-    let shown = 0
-    for (const n of list) {
-      halo(n, 'h', n.session.status !== 'done', STATUS[n.session.status], n.px + 3.5, 1, .8)
-      if (shown < 16 && name(n)) shown++
-    }
-    for (const n of wanted('session')) name(n, OVER)
+    for (const n of focusC.nodes) halo(n, 'h', n.session.status !== 'done', STATUS[n.session.status], n.px + 3.5, 1, .8)
+    mapLabels(focusC.nodes)
   } else if (level === 2) {
-    const list = prompts.filter(p => p.scr).sort((a, b) => a.k - b.k)
-    const name = (p, over) => {
-      const live = promptLive(p)
-      const parts = [{ text: clipText(p.text, p.k === 0 ? 56 : 42), color: p.k < 3 ? '#fff' : '#c3d2f2' }, { text: `  ${did(p)}`, color: '#6b82b0' }]
-      if (p.failed) parts.push({ text: `  ✗ ${p.failed}`, color: STATUS_CSS.error })
-      if (live) parts.push({ text: '  running', color: STATUS_CSS.running })
-      const o = { font: F(p.k === 0 ? 11 : p.k < 3 ? 10.5 : 9.5, p.k === 0 ? 700 : 600), h: p.k === 0 ? 18 : 16, hit: p, force: p.k === 0, border: live ? `rgba(${css(STATUS.running)},.7)` : lit(p) || p.k === 0 ? 'rgba(200,215,255,.55)' : undefined, ...over }
-      // the newest is named above its dot, where a long prompt has room; the rest beside theirs
-      return p.k === 0 ? p.grow > .5 && label(parts, p.scr[0], p.scr[1] - p.px - 16, { ...o, center: true }) : beside(parts, p, o)
-    }
-    let shown = 0
-    for (const p of list) {
-      halo(p, 'h', promptLive(p), STATUS.running, p.px + 3.5, 1, .85)
-      if (shown < 12 && name(p)) shown++
-    }
-    for (const p of wanted('prompt')) name(p, OVER)
+    for (const p of prompts) halo(p, 'h', promptLive(p), STATUS.running, p.px + 3.5, 1, .85 * (1 - deep))
+    mapLabels(prompts)
   } else {
-    const head = chain.find(t => !t.up && t.k === 0), tail = chain.find(t => !t.up)
-    // The main timeline: one bold, pale line from the first call to the latest, bead to bead. It is the
-    // thing to follow; everything that branches off it is drawn finer.
-    ctx.lineCap = 'round'
-    for (const t of chain) {
-      const a = !t.up && t.prev && t.prev.scr, b = t.scr
-      if (!a || !b) continue
-      const dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy), gap = t.prev.px + t.px + 3
-      if (l <= gap) continue
-      const ux = dx / l, uy = dy / l, g = Math.min(1, t.grow), end = t.prev.px + 1.5 + (l - gap) * g
-      ctx.strokeStyle = `rgba(226,234,255,${(.38 + .5 * Math.exp(-t.k / 40)) * Math.min(1, t.prev.grow)})`
-      ctx.lineWidth = 1.4 + 1.6 * Math.exp(-t.k / 30)
-      ctx.beginPath(); ctx.moveTo(a[0] + ux * (t.prev.px + 1.5), a[1] + uy * (t.prev.px + 1.5)); ctx.lineTo(a[0] + ux * end, a[1] + uy * end); ctx.stroke()
+    const latest = replay ? chain[replay.count - 1] : chain.find(t => !t.up && t.k === 0)
+    const primary = focus || latest
+    const shown = primary ? [primary] : []
+    if (hover && hover !== primary) shown.push(hover)
+    for (const call of chain) {
+      const st = taskStatus(call)
+      halo(call, 'h', st === 'running', CAT[call.cat], call.px + 5)
+      halo(call, 'he', st === 'error', STATUS.error, call.px + 3)
     }
-    const text = t => [...(t === head ? [{ text: 'LATEST  ', color: '#fff' }] : t === tail ? [{ text: 'FIRST  ', color: '#8fa3d0' }] : []), { text: toolName(t.name), color: CAT_CSS[t.cat] }, { text: t.label ? ' ' + clipText(t.label, t.kind === 'agent' ? 38 : 30) : '' }, ...(t.kind === 'agent' && t.agentType ? [{ text: `  ${t.agentType}`, color: '#6b82b0' }] : [])]
-    const name = (t, force, over) => beside(text(t), t, { font: F(t.kind === 'agent' ? 10.5 : 9.5, t.kind === 'agent' ? 700 : 600), h: t.kind === 'agent' ? 16 : 14, pad: 4, hit: t, force, ...over, border: force || over || taskStatus(t) === 'running' ? `rgba(${css(taskStatus(t) === 'error' ? STATUS.error : CAT[t.cat])},.7)` : undefined })
-    // the head wears a double ring, and both ends are always named
-    const sel = tasks.get(selected)
-    if (head) name(head, true)
-    if (tail && tail !== head) name(tail, true)
-    if (sel && sel.scr && sel !== head && sel !== tail) name(sel, true)
-    for (const t of chain) {
-      const st = taskStatus(t)
-      halo(t, 'h', st === 'running', CAT[t.cat], t.px + 3.5)
-      halo(t, 'he', st === 'error', STATUS.error, t.px + 2.5, 1, .8)
-      // the head's double ring passes from the old head to the new one
-      halo(t, 'hh', t === head, [1, 1, 1], t.px + 5, 1.5); halo(t, 'hi', t === head, [1, 1, 1], t.px + 9, 1, .3)
+    mapLabels(deep > .78 ? shown : [], latest)
+    if (deep > .9 && thought.scr && thought.live) {
+      ctx.font = F(10); ctx.fillStyle = '#c3d2f2'
+      ctx.fillText('thinking…', thought.scr[0] - 25, thought.scr[1] + 22)
     }
-    if (thought.scr && thought.live) { ctx.font = F(9.5); ctx.textBaseline = 'middle'; ctx.textAlign = 'center'; ctx.fillStyle = `rgba(190,200,255,${.85 * Math.min(1, (thought.live.amt - .3) * 2)})`; ctx.fillText('thinking…', thought.scr[0], thought.scr[1] + 22); ctx.textAlign = 'left' }
-    // names for what matters now: agents, anything running, then the newest
-    const rest = chain.filter(t => t !== sel && t !== head && t !== tail)
-    for (const t of rest) if (t.kind === 'agent') name(t)
-    for (const t of rest) if (t.kind !== 'agent' && taskStatus(t) === 'running') name(t)
-    const recent = rest.filter(t => t.kind !== 'agent' && taskStatus(t) !== 'running').slice(-14).reverse().sort((a, b) => stuck(a) - stuck(b))
-    let n = 0
-    for (const t of recent) { if (n >= 10) break; if (name(t)) n++ }
-    for (const t of wanted('task')) name(t, false, OVER)
   }
 
   // key: what the colours on this layer mean
-  const key = level === 3 ? [['read', CAT_CSS.read], ['write', CAT_CSS.write], ['shell', CAT_CSS.shell], ['agent', CAT_CSS.agent], ['web', CAT_CSS.web], ['mcp', CAT_CSS.mcp], ['other', CAT_CSS.other], ['said', CAT_CSS.reply], ['failed', STATUS_CSS.error], ['○ running', ''], ['· an outpost per call · satellites are an agent\'s calls · drag to turn the planet', '']]
-    : level === 2 ? [['being worked on', STATUS_CSS.running], ['scorched: a call failed', '#ff8a5c'], ['· a planet per prompt · newest on the inner orbit · bigger = more work · a moon per agent · double-click to land', '']]
-    : [['running', STATUS_CSS.running], ['needs you', STATUS_CSS.waiting], [level === 0 ? '· a galaxy per project · click to mark · double-click to enter' : '· a star per session · white-hot = newest, ember = oldest · double-click to enter', '']]
+  const key = level === 3 ? [['read', CAT_CSS.read], ['write', CAT_CSS.write], ['shell', CAT_CSS.shell], ['agent', CAT_CSS.agent], ['web', CAT_CSS.web], ['mcp', CAT_CSS.mcp], ['other', CAT_CSS.other], ['said', CAT_CSS.reply], ['failed', STATUS_CSS.error], ['○ running', ''], ['· auroras show agent calls', '']]
+    : level === 2 ? [['being worked on', STATUS_CSS.running], ['fracture · failed call', STATUS_CSS.error], ['· newest prompts orbit closest', '']]
+    : [['running', STATUS_CSS.running], ['needs you', STATUS_CSS.waiting], [level === 0 ? '· one galaxy per project' : '· one star per session', '']]
   ctx.font = F(9); ctx.textBaseline = 'middle'
   let kx = 10
   for (const [name, color] of key) {
@@ -847,8 +1021,8 @@ function chrome() {
   if (level >= 2) crumb(clipText(focusS.session.title, level === 2 ? 40 : 26), () => go(2, focusS), level === 2)
   if (level === 3) crumb(clipText(focusP.text, 34), null, true)
   const btn = $('act')
-  $('pstate').textContent = ['1/4 · UNIVERSE · PROJECTS', '2/4 · GALAXY · SESSIONS', '3/4 · SOLAR SYSTEM · PROMPTS', '4/4 · PLANET · AGENTS + TOOL CALLS'][level]
-  $('hint').textContent = ['double-click or zoom into a galaxy', 'double-click or zoom into a star · esc: back', 'double-click or zoom into a planet · enter: open in Claude · esc: back', 'click an outpost or satellite for what its call returned · drag to turn the planet · esc: back'][level]
+  $('pstate').textContent = ['1/4 · UNIVERSE · PROJECTS', '2/4 · GALAXY · SESSIONS', '3/4 · SOLAR SYSTEM · PROMPTS', `4/4 · PLANET · ${focusP?.world?.name.toUpperCase() ?? ''}`][level]
+  $('hint').textContent = ['double-click or zoom into a galaxy', 'double-click or zoom into a star · esc: back', 'double-click or zoom into a planet · enter: open in Claude · esc: back', 'click a light for details · drag to orbit · esc: back'][level]
   if (level === 0) { btn.hidden = true; $('ptext').textContent = clusters.length ? 'all projects' : '' }
   else if (level === 1) { btn.hidden = false; btn.textContent = 'NEW SESSION +'; btn.onclick = () => api('/new', { path: focusC.project.path }); $('ptext').textContent = `${focusC.project.parent}/${focusC.project.name}` }
   else { btn.hidden = false; btn.textContent = 'OPEN IN CLAUDE ↗'; btn.onclick = () => openSession(focusS); $('ptext').textContent = level === 2 ? focusS.session.title : focusP.text }
@@ -861,9 +1035,10 @@ let panelsQueued = false, pinned = null, pinnedAt = null
 function panels() { if (panelsQueued) return; panelsQueued = true; requestAnimationFrame(() => { panelsQueued = false; drawPanels() }) }
 function drawPanels() {
   // built off screen and swapped in only if something differs, so an update that changes nothing repaints nothing
+  playbackControls()
   const term = document.createElement('div'), list = document.createElement('div'); rowActs = new Map()
   const text = (id, ...kids) => { const box = document.createElement('div'); box.append(...kids); if ($(id).innerHTML !== box.innerHTML) $(id).replaceChildren(...box.childNodes) }
-  const since = (cls, t) => { const s = el(cls, `${took(t)}…`); s.dataset.since = t.startedAt; return s }
+  const since = (cls, t) => { if (replay) return el(cls, 'running'); const s = el(cls, `${took(t)}…`); s.dataset.since = t.startedAt; return s }
   const pingRows = keep => {
     for (const f of feed.filter(keep).slice(-13)) {
       const n = byId.get(f.appId); if (!n) continue
@@ -872,18 +1047,28 @@ function drawPanels() {
     if (!term.childElementCount) term.append(row('', el('t', 'no tool calls yet: this fills in as sessions with the mod loaded work')))
   }
   // the log of calls: newest at the bottom; output under the selected call, else under the last few that finished
+  logHover = null
+  const callRow = (r, prefix, t) => {
+    r.onpointerenter = () => { logHover = t; wake() }
+    r.onpointerleave = () => { logHover = null }
+    press(r, prefix + t.id, () => {
+      // A second press collapses the log detail without unpinning the caption.
+      if (selected === t.id) { selected = null; panels() }
+      else mark(t)
+    })
+  }
   const taskRows = all => {
     // The same rows whether or not one is open, so opening a call moves nothing above it. (A call
     // picked on the map that is older than these is shown with its neighbours instead.)
     const sel = tasks.get(selected), at = sel ? all.indexOf(sel) : -1
     const shown = at >= 0 && at < all.length - 16 ? all.slice(Math.max(0, at - 7), at + 9) : all.slice(-16)
-    const withOut = new Set(all.filter(t => t.output && t.kind !== 'agent').slice(-2).map(t => t.id))
+    const withOut = new Set(all.filter(t => taskStatus(t) !== 'running' && t.output && t.kind !== 'agent').slice(-2).map(t => t.id))
     for (const t of shown) {
       const s = taskStatus(t), a = agentOf(t), open = t === sel && at >= 0
       const r = row(`p${open ? ' sel' : ''}`, el('t', hms(t.startedAt)), el(`g ${s}`, GLYPH[s]), el(`tool ${t.cat ??= catOf(t.name)}`, toolName(t.name)), el('what', t.label))
       if (a) r.append(el('who', `← ${a.label}`))
       r.append(s === 'running' ? since('meta running', t) : el(`meta ${s}`, s === 'stopped' ? 'stopped' : took(t)))
-      if (level === 3) press(r, 't' + t.id, () => { selected = selected === t.id ? null : t.id; panels() })
+      if (level === 3) callRow(r, 't', t)
       term.append(r)
       // the whole of what the row is about: its title is the start of this, and may stop part-way
       const whole = wholeOf(t), more = whole.length > t.label.length
@@ -894,7 +1079,7 @@ function drawPanels() {
         const rest = whole.slice(t.label.length), next = row('more full', el('', rest.trim()))
         next.dataset.cont = /^[^\n]*\S/.test(rest) && !rest.startsWith('\n') ? '1' : ''
         term.append(next)
-        if (t.output) for (const line of t.output.split('\n')) term.append(row(`out full${s === 'error' ? ' bad' : ''}`, el('', line)))
+        if (s !== 'running' && t.output) for (const line of t.output.split('\n')) term.append(row(`out full${s === 'error' ? ' bad' : ''}`, el('', line)))
       } else if (withOut.has(t.id) && t.output) for (const line of t.output.split('\n').slice(0, 2)) term.append(row(`out${s === 'error' ? ' bad' : ''}`, el('', line)))
     }
   }
@@ -939,20 +1124,21 @@ function drawPanels() {
     }
     if (!prompts.length) list.append(row('', el('t', watchState === 'loading' ? 'reading the transcript…' : 'no prompts found')))
   } else {
-    const st = chain.map(taskStatus), count = v => st.filter(x => x === v).length
-    const agents = chain.filter(t => t.kind === 'agent'), calls = chain.filter(t => t.kind !== 'agent' && t.cat !== 'reply').length
+    const visible = replay ? chain.slice(0, replay.count) : chain
+    const st = visible.map(taskStatus), count = v => st.filter(x => x === v).length
+    const agents = visible.filter(t => t.kind === 'agent'), calls = visible.filter(t => t.kind !== 'agent' && t.cat !== 'reply').length
     tab(0, `▶ RUNNING ${count('running')}`, count('running'), STATUS_CSS.running); tab(1, `AGENTS ${agents.length}`, agents.length, CAT_CSS.agent); tab(2, `TOOL CALLS ${calls}`, 1); tab(3, `✗ FAILED ${count('error')}`, count('error'), STATUS_CSS.error)
-    text('h-term', '> tasks --prompt ', el('', '# each call this prompt set off, its state and what it returned'))
+    text('h-term', replay ? '> replay ' : '> tasks --prompt ', el('', '# each call this prompt set off, its state and what it returned'))
     if (!chain.length) term.append(row('', el('t', thought.was ? 'nothing yet: Claude is still thinking' : 'nothing recorded for this prompt')))
-    taskRows(chain); foot = tally(chain)
+    taskRows(visible); foot = tally(visible)
     if (thought.was) term.append(row('', el('t', hms(Date.now()).slice(0, 5) + '   '), el('g other', '…'), el('what', 'thinking')))
-    text('h-list', '> launch pads ', el('', '# the agents and their satellites, and the main route'))
-    const mine = chain.filter(t => t.kind !== 'agent' && !t.up && t.cat !== 'reply'), mineLive = mine.filter(t => taskStatus(t) === 'running').length
+    text('h-list', '> branches ', el('', '# main thread and agent calls'))
+    const mine = visible.filter(t => t.kind !== 'agent' && !t.up && t.cat !== 'reply'), mineLive = mine.filter(t => taskStatus(t) === 'running').length
     list.append(row('', el(`g ${promptLive(focusP) ? 'running' : 'done'}`, '●'), el('name', 'main route'), el('meta', plural(mine.length, 'call')), el('running', mineLive ? `▶ ${mineLive}` : '')))
     for (const a of agents.slice().reverse()) {
-      const s = taskStatus(a), kids = chain.filter(t => t.parent === a.id)
+      const s = taskStatus(a), kids = visible.filter(t => t.parent === a.id)
       const r = row(`p${a.id === selected ? ' sel' : ''}`, el(`g ${s}`, GLYPH[s]), el('name', `${'  '.repeat(a.depth)}${a.label || 'agent'}`), el('t', a.agentType), el('meta', plural(kids.length, 'call')), s === 'running' ? since('running', a) : el(s, took(a)))
-      press(r, 'a' + a.id, () => { selected = selected === a.id ? null : a.id; panels() }); list.append(r)
+      callRow(r, 'a', a); list.append(r)
     }
     if (!agents.length) list.append(row('', el('t', 'no agents spawned')))
   }
@@ -990,7 +1176,7 @@ function onState(s) {
   for (const o of [...marks.keys()]) if (o.type === 'cluster' && !clusters.includes(o)) marks.delete(o)
   if (level >= 2 && !focusS) go(focusC ? 1 : 0, focusC)
   else if (level === 1 && !focusC) go(0)
-  else { if (level === 0 && first) cam.tDist = overviewDist(); if (level >= 2) recount(); chrome() }
+  else { if (level === 0 && first) cam.tDist = overviewDist; if (level >= 2) recount(); chrome() }
 }
 function onActivity(e) {
   feed.push({ at: e.at, appId: e.appId, tool: e.label || e.kind }); if (feed.length > 200) feed.shift()
@@ -1004,11 +1190,15 @@ function onActivity(e) {
 function onTasks(d) {
   if (!focusS || d.appId !== focusS.id) return
   wake()
+  if (replay) {
+    const incoming = d.items.filter(t => t.prompt === focusP.id)
+    if (incoming.length !== chain.length || incoming.some(t => tasks.get(t.id)?.startedAt !== t.startedAt)) stopReplay()
+  }
   const keep = new Map(prompts.map(p => [p.id, p])), had = tasks
   busy = !!d.busy
   tasks = new Map(d.items.map(t => { const old = had.get(t.id); return [t.id, old ? Object.assign(old, t) : t] }))
   prompts = (d.prompts || []).map(p => keep.get(p.id) ? Object.assign(keep.get(p.id), p) : body({ type: 'prompt', ...p }))
-  layoutPrompts(); recount(); watchState = 'ready'
+  layoutPrompts(); recount('all'); watchState = 'ready'
   // on the way to a session's active prompt: its prompts have just arrived, so carry on into the newest
   if (jump === focusS.id) { jump = null; if (prompts.length && level === 2) { for (const p of prompts) stepBody(p, 0, focusS.pos); return go(3, prompts[prompts.length - 1]) } }
   for (const p of prompts) if (!keep.has(p.id)) p.wait = Math.min(1.2, p.k * .018)
@@ -1020,9 +1210,9 @@ function onTask(d) {
   wake()
   const old = tasks.get(d.item.id)
   if (old) Object.assign(old, d.item); else tasks.set(d.item.id, d.item)
-  recount()
+  recount(d.item.prompt)
   // a new call in the prompt you are looking at grows into its chain
-  if (!old && level === 3 && d.item.prompt === focusP.id) buildChain(false)
+  if (!old && level === 3 && d.item.prompt === focusP.id) { stopReplay(); buildChain(false) }
   panels()
 }
 function onPrompt(d) {
@@ -1038,7 +1228,7 @@ function onPrompt(d) {
     for (let a = 0; a < 3; a++) p.pos[a] = focusS.pos[a]
     shove(prompts, p, P_STEP * 2.5, 1.2)
   }
-  recount(); panels()
+  recount(d.item.id); panels()
 }
 function connect() {
   const es = new EventSource(`/events?token=${TOKEN}`)

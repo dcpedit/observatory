@@ -216,6 +216,9 @@ export function finishedOf(list: Project[], seen: Record<string, number>, since:
   return out.sort((a, b) => b.ranAt - a.ranAt)
 }
 
+// Unread: it ran after you last opened it from the pane. The session you are in is read.
+export const isUnread = (s: Session, opened: Record<string, number>) => !s.isCurrent && s.ranAt > (opened[s.appId] ?? 0)
+
 export const runningOf = (list: Project[]) =>
   list.flatMap(p => p.sessions.filter(s => s.status === 'running')).sort((a, b) => b.ranAt - a.ranAt)
 

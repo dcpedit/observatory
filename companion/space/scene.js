@@ -7,14 +7,15 @@
 //   sprites    main.js's own points: session stars, glows, engine light, thinking clouds
 //   sun        the session you are inside
 //   planets    one per prompt, with rings and moons
-//   models     one per call: outposts on the planet, satellites round it, beacons for what Claude said
+//   trails     one luminous path per connection, rising into aurorae for agent branches
+import { armAngle, galaxyFor } from './galaxy.js'
+import { worldFor, PLANET_R } from './world.js'
 import * as THREE from 'three'
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js'
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js'
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
-import { rng, gauss, hash, lerp, swell, planetOf } from './util.js'
+import { rng, gauss, lerp, swell, planetOf } from './util.js'
 
 const NOISE = `
 float hash31(vec3 p) { p = fract(p * vec3(.1031, .1030, .0973)); p += dot(p, p.yxz + 33.33); return fract((p.x + p.y) * p.z); }
@@ -26,7 +27,6 @@ float vnoise(vec3 p) {
 float fbm(vec3 p) { float a = .5, s = 0.; for (int i = 0; i < 6; i++) { s += a * vnoise(p); p = p * 2.03 + vec3(17.1, 3.7, 9.2); a *= .5; } return s; }
 `
 
-export const PLANET_R = .5 // the world you are in orbit round, once you have gone down to it
 export const SUN_R = .16
 export let ratio = 1
 let renderer, composer, scene, camera, W = 1, H = 1
@@ -40,7 +40,7 @@ export function init(canvas) {
   renderer.toneMappingExposure = 1.15
   scene = new THREE.Scene()
   camera = new THREE.PerspectiveCamera(46, 1, .01, 6000)
-  makeSky(); makeDust(); makeSprites(); makeLines(); makeSun(); makeShips()
+  makeSky(); makeDust(); makeSprites(); makeTrails(); makeSun()
   const target = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4 })
   composer = new EffectComposer(renderer, target)
   composer.addPass(new RenderPass(scene, camera))
@@ -53,13 +53,13 @@ export function init(canvas) {
 // thing comes into view: otherwise the first dive into a solar system stalls while its planets compile.
 const kept = []
 function warm() {
-  const g = makeGalaxy({ seed: 1, tint: [1, 1, 1], tiltX: 0, tiltZ: 0 }), p = makePlanet({ id: 'warm' })
-  planets.delete('warm')
-  const fl = Object.values(models), all = [sun, corona, glare, ...fl, sprites, lines, p.mesh, p.orbit, ...p.moons], was = all.map(o => o.visible)
+  const g = makeGalaxy({ seed: 1, tint: [1, 1, 1], tiltX: 0, tiltZ: 0 }), p = makePlanet(worldFor('', 'warm'))
+  p.mesh.add(scarMesh(1))
+  planets.delete(p.key)
+  const all = [sun, corona, glare, sprites, trails, atmosphere, p.mesh, p.orbit, ...p.moons], was = all.map(o => o.visible)
   for (const o of all) o.visible = true
-  for (const m of fl) m.count = 1
   renderer.compile(scene, camera)
-  all.forEach((o, i) => (o.visible = was[i])); for (const m of fl) m.count = 0
+  all.forEach((o, i) => (o.visible = was[i]))
   scene.remove(g.group, g.core, p.mesh, p.orbit, ...p.moons)
   kept.push(g, p) // their materials stay alive, so the programs they share are never thrown away
 }
@@ -177,36 +177,105 @@ function makeGlow(fall, spike) {
 }
 
 // ───────────────────────── galaxies: one per project
-const galaxies = new Map() // path → { group, points, core, h }
+const galaxies = new Map() // path → project scenery
 const lin = c => c.map(v => Math.pow(v, 2.2))
+// Sample a thin volume from the far side towards the eye. Dust on the
+// near side absorbs the light behind it, especially along the disk edge.
+const diskBox = new THREE.BoxGeometry(2.2, .18, 2.2)
+let gasNoise
+function makeDisk(profile, tint) {
+  if (!gasNoise) {
+    const random = rng(47213)
+    gasNoise = new THREE.Data3DTexture(Uint8Array.from({ length: 64 ** 3 }, () => random() * 256), 64, 64, 64)
+    gasNoise.format = THREE.RedFormat
+    gasNoise.minFilter = gasNoise.magFilter = THREE.LinearFilter
+    gasNoise.wrapS = gasNoise.wrapT = gasNoise.wrapR = THREE.RepeatWrapping
+    gasNoise.needsUpdate = true
+  }
+  const { arms, twist, phase, offset } = profile
+  const mesh = new THREE.Mesh(diskBox, new THREE.ShaderMaterial({
+    transparent: true, premultipliedAlpha: true, depthWrite: false, side: THREE.BackSide,
+    uniforms: {
+      uShape: { value: new THREE.Vector4(arms, twist, phase, offset) },
+      uGas: { value: gasNoise }, uTint: { value: new THREE.Vector3(...tint) }, uGain: { value: 0 },
+    },
+    vertexShader: `varying vec3 vExit, vEye;
+      void main() {
+        vEye = (inverse(modelMatrix) * vec4(cameraPosition, 1.)).xyz;
+        vExit = position;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
+      }`,
+    fragmentShader: `
+      uniform highp sampler3D uGas;
+      uniform vec4 uShape;
+      uniform vec3 uTint;
+      uniform float uGain;
+      varying vec3 vExit, vEye;
+      float gas(vec3 p) { return texture(uGas, p / 64.).r - .5; }
+      void main() {
+        vec3 ray = normalize(vEye - vExit);
+        vec3 span = (vec3(1.1, .09, 1.1) - sign(ray) * vExit) / max(abs(ray), vec3(.00001));
+        float travel = min(min(span.x, span.y), min(span.z, length(vEye - vExit)));
+        int steps = int(clamp(6. + travel * 8., 7., 24.));
+        float ds = travel / float(steps);
+        vec3 light = vec3(0.);
+        float transmission = 1.;
+        vec3 blue = mix(vec3(.14,.44,1.), uTint, .44);
+        for (int i = 0; i < steps; i++) {
+          vec3 p = vExit + ray * (ds * (float(i) + .5));
+          float r = length(p.xz);
+          if (r > 1.08) continue;
+          vec3 q = p + uShape.w;
+          float coarse = gas(q*5.) + .55*gas(q*13.);
+          float cloud = coarse + .46*gas(q*32.) + .34*gas(q*78.) + .24*gas(q*180.);
+          float angle = atan(p.z, p.x) - uShape.z - uShape.y * log(1. + 3.*r);
+          float a = uShape.x * angle + 1.9 * coarse + .55 * cloud;
+          float arm = exp(2.3 * (cos(a) - 1.));
+          float filament = exp(6. * (cos(a - 1.7 + 1.4*cloud) - 1.));
+          float lane = exp(8. * (cos(a + .85 * sign(uShape.y)) - 1.));
+          float rim = 1. - smoothstep(.55, 1.08, r + .09*coarse);
+          float h = (p.y + .012 * coarse) * 42.;
+          float density = exp(-h*h) * rim * ds * 22.;
+          float wisps = exp(2.6 * cloud);
+          float absorb = exp(-density * (.13 + 2.6 * lane) * wisps);
+          transmission *= absorb;
+          light *= absorb;
+          vec3 old = vec3(1.,.60,.32) * exp(-6.5*r);
+          vec3 young = mix(blue, vec3(.69,.78,1.), .32*arm);
+          young += vec3(1.,.07,.19) * smoothstep(.39,.83,cloud);
+          light += density * (old * (.44 + .22 * cloud) +
+            young * (.019 + .235 * arm + .052 * filament) * wisps * (.95 - .48*r));
+        }
+        gl_FragColor = vec4(light, 1. - transmission) * uGain;
+      }`,
+  }))
+  mesh.renderOrder = -5
+  return mesh
+}
 function makeGalaxy(c) {
-  const r = rng(c.seed ^ 0x51ed77), N = 3400, arms = r() < .3 ? 3 : 2, twist = 3.4 + r() * 2.4, dir = (r(), 1) // arms wind outward the same way the spiral of sessions does, in every galaxy
-  const tint = lin(c.tint), pos = new Float32Array(N * 3), col = new Float32Array(N * 3), misc = new Float32Array(N * 2)
+  const profile = galaxyFor(c.seed), r = rng(c.seed ^ 0x9105), N = 4200
+  const tint = lin(c.tint), disk = makeDisk(profile, tint)
+  const pos = new Float32Array(N * 3), col = new Float32Array(N * 3), size = new Float32Array(N)
   for (let i = 0; i < N; i++) {
-    const u = r()
-    let rr, th, y, k, size, b
-    if (u < .2) { rr = Math.abs(gauss(r)) * .12; th = r() * 6.2831853; y = gauss(r) * .05; k = [1, .82, .55]; size = .014 + r() * .02; b = .34 + r() * .5 }
-    else if (u < .86) {
-      rr = .06 + .94 * Math.pow(r(), .72)
-      th = Math.floor(r() * arms) * 6.2831853 / arms + dir * twist * Math.log(1 + 3 * rr) / 1.386 + gauss(r) * .34 / (.45 + rr)
-      y = gauss(r) * .022 * (1 - rr * .5)
-      const w = r(), knot = r() < .05
-      k = knot ? [1, .3, .5] : [lerp(tint[0], .55, w * .6), lerp(tint[1], .7, w * .6), lerp(tint[2], 1, w * .6)]
-      size = knot ? .03 + r() * .025 : .011 + r() * .02; b = (knot ? .6 : .2 + r() * .38) * (1.1 - .62 * rr)
-    } else { rr = Math.sqrt(r()) * 1.08; th = r() * 6.2831853; y = gauss(r) * .03; k = [.5, .58, .8]; size = .01 + r() * .014; b = .1 + r() * .1 }
-    pos.set([Math.cos(th) * rr, y, Math.sin(th) * rr], i * 3)
-    col.set([k[0] * b, k[1] * b, k[2] * b], i * 3); misc.set([size, r() * 6.28], i * 2)
+    const radius = .035 + .96 * Math.pow(r(), .76), field = r() < .23
+    const angle = field ? r() * Math.PI * 2 : armAngle(profile, radius, Math.floor(r() * profile.arms)) + gauss(r) * .14 / (.16 + radius)
+    pos.set([Math.cos(angle) * radius, gauss(r) * (field ? .045 : .017), Math.sin(angle) * radius], i * 3)
+    const knot = !field && r() < .035
+    const color = knot ? [1, .16, .34] : radius < .22 ? [1, .78, .5] : [.48, .72, 1]
+    const intensity = (.095 + .72 * r() ** 4) * (1 - radius ** 3)
+    col.set(color.map(v => v * intensity), i * 3)
+    size[i] = knot ? .023 + r() * .018 : .005 + r() * .009
   }
   const g = new THREE.BufferGeometry()
-  g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('aCol', new THREE.BufferAttribute(col, 3)); g.setAttribute('aMisc', new THREE.BufferAttribute(misc, 2))
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('aCol', new THREE.BufferAttribute(col, 3)); g.setAttribute('aSize', new THREE.BufferAttribute(size, 1))
   const points = new THREE.Points(g, new THREE.ShaderMaterial({
     ...add, uniforms: { uPx, uRatio, uScale: { value: 1 }, uAlpha: { value: 1 }, uNear: { value: 1 }, uCap: { value: 28 } },
-    vertexShader: `attribute vec3 aCol; attribute vec2 aMisc; uniform float uPx, uRatio, uScale, uAlpha, uNear, uCap; varying vec4 vCol;
+    vertexShader: `attribute vec3 aCol; attribute float aSize; uniform float uPx, uRatio, uScale, uAlpha, uNear, uCap; varying vec4 vCol;
       void main() {
         vec4 mv = modelViewMatrix * vec4(position, 1.); float z = max(-mv.z, .001);
         gl_Position = projectionMatrix * mv;
-        float s = aMisc.x * uScale * uPx / z, a = uAlpha * smoothstep(uNear * .5, uNear * 2.2, z);
-        if (s < 1.6) { a *= max(s / 1.6, .3); s = 1.6; }
+        float s = aSize * uScale * uPx / z, a = uAlpha * smoothstep(uNear * .5, uNear * 2.2, z);
+        if (s < 1.6) { a *= pow(s / 1.6, 1.75); s = 1.6; }
         float cap = uCap * uRatio; if (s > cap) { a *= (cap / s) * (cap / s); s = cap; } // seen from inside, its dust is the stars around you
         gl_PointSize = s;
         vCol = vec4(aCol, a);
@@ -216,40 +285,47 @@ function makeGalaxy(c) {
   points.frustumCulled = false
   const core = makeGlow(5, 0), group = new THREE.Group()
   group.rotation.set(c.tiltX, 0, c.tiltZ, 'XYZ')
-  group.add(points)
+  core.renderOrder = -6 // foreground dust can silhouette against the bulge
+  group.add(disk, points)
   scene.add(group, core)
-  return { group, points, core, h: 0, dir, warm: [1, .8, .56].map((v, i) => lerp(v, tint[i], .35)) }
+  return { group, points, disk, core, h: 0, gain: 0, warm: [1, .73, .42] }
 }
 function stepGalaxies(s) {
-  const seen = new Set()
+  const seen = new Set(), ease = 1 - Math.exp(-s.dt * 4)
+  scene.backgroundIntensity = lerp(scene.backgroundIntensity, s.level < 2 ? .24 : 1, ease)
   for (const c of s.clusters) {
     seen.add(c.project.path)
     let g = galaxies.get(c.project.path)
     if (!g) galaxies.set(c.project.path, (g = makeGalaxy(c)))
     const grow = swell(c.grow) * Math.min(1, c.grow * 2), R = c.gR * grow, mine = c === s.focusC
     g.group.position.set(c.center[0], c.center[1], c.center[2]); g.group.scale.setScalar(Math.max(1e-4, R))
-    g.points.rotation.y = s.time * .004 // and turn so that the arms trail
+    g.gain = lerp(g.gain, s.level === 0 ? 1 : mine ? (s.level === 1 ? .82 : 0) : .055, ease)
+    const distance = camera.position.distanceTo(g.group.position) / Math.max(.001, R)
+    const visible = Math.min(1, c.grow * 2, Math.max(0, (distance - .65) * 1.65))
+    const gain = g.gain * visible
+    g.disk.visible = gain > .003
+    g.disk.material.uniforms.uGain.value = gain
     const u = g.points.material.uniforms
     u.uScale.value = R
     // inside a galaxy its dust steps back so its stars can be read; deeper in, it is a backdrop
-    u.uAlpha.value = lerp(u.uAlpha.value, s.level === 0 ? 1 : mine ? (s.level === 1 ? .5 : .28) : .14, .08) * Math.min(1, c.grow * 2)
+    u.uAlpha.value = lerp(u.uAlpha.value, s.level === 0 ? 1 : mine ? (s.level === 1 ? .68 : .28) : .085, ease) * Math.min(1, c.grow * 2)
     u.uNear.value = s.level >= 2 && mine ? 14 : R * .08
-    u.uCap.value = lerp(u.uCap.value, s.level >= 2 && mine ? 2.2 : 28, .08)
+    u.uCap.value = lerp(u.uCap.value, s.level >= 2 && mine ? 2.2 : 28, ease)
     // its core burns in the colour of what is going on inside it, and beats while something runs
     const live = c.running + c.waiting > 0
-    g.h = lerp(g.h, live ? 1 : 0, 1 - Math.exp(-s.dt * (live ? 4 : 2)))
+    g.h = lerp(g.h, live && s.level === 0 ? 1 : 0, 1 - Math.exp(-s.dt * (live ? 4 : 2)))
     if (live) g.hc = lin(c.waiting ? s.status.waiting : s.status.running)
     const beat = c.running ? .5 + .5 * Math.sin(s.time * 2.6 + c.seed) : .6, k = g.h * (.75 + .7 * beat), cu = g.core.material.uniforms
     cu.uColor.value.set(g.warm[0] + (g.hc ? g.hc[0] * k * 2.2 : 0), g.warm[1] + (g.hc ? g.hc[1] * k * 2.2 : 0), g.warm[2] + (g.hc ? g.hc[2] * k * 2.2 : 0))
-    cu.uGain.value = (s.level === 0 ? .2 : mine ? (s.level === 1 ? .035 : 0) : .025) * Math.min(1, c.grow * 2) * (1 + g.h * (s.level === 0 ? .5 : mine ? .6 : 1.5)) // the galaxies you are not in are turned down; one with a session at work keeps more of its core
-    cu.uSize.value = R * (.8 + g.h * (.5 + .22 * beat))
+    cu.uGain.value = gain * gain * (1.05 + .25 * g.h)
+    cu.uSize.value = R * (.46 + g.h * (.17 + .07 * beat))
     g.core.position.copy(g.group.position)
   }
-  for (const [path, g] of galaxies) if (!seen.has(path)) { scene.remove(g.group, g.core); g.points.geometry.dispose(); g.points.material.dispose(); g.core.material.dispose(); galaxies.delete(path) }
+  for (const [path, g] of galaxies) if (!seen.has(path)) { scene.remove(g.group, g.core); g.disk.material.dispose(); g.points.geometry.dispose(); g.points.material.dispose(); g.core.material.dispose(); galaxies.delete(path) }
 }
 
-// ───────────────────────── main.js's own points and lines
-let sprites, spriteData = new Float32Array(10 * 4096), lines, lineData = new Float32Array(7 * 4096)
+// ───────────────────────── main.js's own points
+let sprites, spriteData = new Float32Array(10 * 4096)
 function spriteGeometry() {
   const ib = new THREE.InterleavedBuffer(spriteData, 10); ib.setUsage(THREE.DynamicDrawUsage)
   const g = new THREE.BufferGeometry()
@@ -260,10 +336,12 @@ function spriteGeometry() {
 function makeSprites() {
   sprites = new THREE.Points(spriteGeometry(), new THREE.ShaderMaterial({
     ...add, uniforms: { uPx, uRatio },
-    // kinds: 1 star (core, halo, spikes) · 2 thought (soft) · 3 glow (softer) · 4 engine (a hot point)
+    // kinds: 1 star (core, halo, spikes) · 2 thought (soft) · 3 glow (softer) · 4 hot point · 5 city halo
     vertexShader: `attribute vec4 aCol; attribute vec3 aMisc; uniform float uPx, uRatio; varying vec4 vCol; varying float vKind;
       void main() {
         vec4 mv = viewMatrix * vec4(position, 1.); float z = max(-mv.z, .001);
+        // Lift the halo toward the eye so the sloping surface doesn't slice it in half.
+        if (aMisc.z > 4.5) mv.xyz *= 1. - min(.15, .035 / z);
         gl_Position = projectionMatrix * mv;
         float s = aMisc.x * uPx / z; if (aMisc.z < 1.5) s *= 2.25;
         gl_PointSize = clamp(s, 1., 220.);
@@ -273,9 +351,12 @@ function makeSprites() {
       void main() {
         vec2 q = gl_PointCoord - .5; float d = length(q) * 2.; if (d > 1.) discard;
         float m;
-        if (vKind < 1.5) m = smoothstep(.24, .1, d) * 1.9 + pow(1. - d, 3.) * .5 + (exp(-abs(q.x) * 70.) + exp(-abs(q.y) * 70.)) * pow(1. - d, 2.) * .6;
+        if (vKind < 1.5) {
+          float rays = exp(-abs(q.x) * 130.) + exp(-abs(q.y) * 130.);
+          m = 5. * exp(-210. * d*d) + .34 * exp(-25. * d*d) + (.09 + .83 * rays) * pow(1. - d, 3.);
+        }
         else if (vKind < 2.5) m = pow(1. - d, 1.8);
-        else if (vKind < 3.5) m = pow(1. - d, 2.4) * .9;
+        else if (vKind < 3.5 || vKind > 4.5) m = pow(1. - d, 2.4) * .9;
         else m = smoothstep(.34, 0., d) * 2.6 + pow(1. - d, 2.) * .6;
         gl_FragColor = vec4(vCol.rgb * vCol.a * m, 1.);
       }`,
@@ -283,35 +364,10 @@ function makeSprites() {
   sprites.frustumCulled = false
   scene.add(sprites)
 }
-function makeLines() {
-  const ib = new THREE.InterleavedBuffer(lineData, 7); ib.setUsage(THREE.DynamicDrawUsage)
-  const g = new THREE.BufferGeometry()
-  g.setAttribute('position', new THREE.InterleavedBufferAttribute(ib, 3, 0)); g.setAttribute('aCol', new THREE.InterleavedBufferAttribute(ib, 4, 3))
-  g.userData.ib = ib
-  lines = new THREE.LineSegments(g, new THREE.ShaderMaterial({
-    ...add,
-    vertexShader: `attribute vec4 aCol; varying vec4 vCol; void main() { gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.); vCol = vec4(pow(aCol.rgb, vec3(2.2)), aCol.a); }`,
-    fragmentShader: `varying vec4 vCol; void main() { gl_FragColor = vec4(vCol.rgb * vCol.a, 1.); }`,
-  }))
-  lines.frustumCulled = false
-  scene.add(lines)
-}
-// main.js fills these each frame: room for n sprites (10 floats each) and n line ends (7 each)
 export function spriteBuf(n) {
   if (spriteData.length < n * 10) { spriteData = new Float32Array(n * 20); sprites.geometry.dispose(); sprites.geometry = spriteGeometry() }
   return spriteData
 }
-export function lineBuf(n) {
-  if (lineData.length < n * 7) {
-    lineData = new Float32Array(n * 14); lines.geometry.dispose()
-    const ib = new THREE.InterleavedBuffer(lineData, 7); ib.setUsage(THREE.DynamicDrawUsage)
-    const g = new THREE.BufferGeometry()
-    g.setAttribute('position', new THREE.InterleavedBufferAttribute(ib, 3, 0)); g.setAttribute('aCol', new THREE.InterleavedBufferAttribute(ib, 4, 3))
-    g.userData.ib = ib; lines.geometry = g
-  }
-  return lineData
-}
-
 // ───────────────────────── the sun: the session you are inside
 let sun, corona, glare
 function makeSun() {
@@ -333,6 +389,7 @@ function makeSun() {
   sun.visible = corona.visible = glare.visible = false
   scene.add(sun, corona, glare)
 }
+const dusk = new THREE.Vector3()
 const light = new THREE.Vector3(1, 0, 0) // from the world you are over, toward its sun
 function stepSun(s) {
   const on = !!(s.sun && s.sun.amt > .01) // a real false: three.js hides only what is exactly false, and draws a null
@@ -358,109 +415,262 @@ const sphere = new THREE.SphereGeometry(1, 72, 48), moonGeo = new THREE.SphereGe
 const circle = new THREE.BufferGeometry().setFromPoints(Array.from({ length: 193 }, (_, i) => new THREE.Vector3(Math.cos(i / 192 * 6.2831853), 0, Math.sin(i / 192 * 6.2831853))))
 const PLANET_VS = `varying vec3 vObj, vN, vW; void main() { vObj = position; vN = normalize(mat3(modelMatrix) * normal); vec4 w = modelMatrix * vec4(position, 1.); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`
 const PLANET_FS = `
-uniform float uSeed, uType, uDim, uSpin, uDeep; uniform vec3 uL, uA, uB, uC, uAtm; varying vec3 vObj, vN, vW; ${NOISE}
+uniform float uType, uDim, uOpacity, uDeep, uTime, uTilt;
+uniform vec3 uL, uA, uB, uC, uAtm, uOffset, uTerrain, uWeather;
+varying vec3 vObj, vN, vW;
+${NOISE}
+
+// A shallow basin with a raised rim in each occupied cell of a 3D lattice.
+float craters(vec3 p) {
+  vec3 cell = floor(p), f = fract(p);
+  vec3 center = .28 + .44 * vec3(hash31(cell), hash31(cell+3.), hash31(cell+9.));
+  float d = length(f - center) / (.11 + .14 * hash31(cell+16.));
+  return .32 * (1. - smoothstep(.0, .19, abs(d-.88))) - .42 * (1. - smoothstep(.44,.86,d));
+}
 void main() {
-  vec3 n = normalize(vObj); float cs = cos(uSpin), sn = sin(uSpin);
-  vec3 q = vec3(n.x * cs - n.z * sn, n.y, n.x * sn + n.z * cs);
+  vec3 n = normalize(vObj);
+  float cs = cos(uTilt), sn = sin(uTilt);
+  vec3 q = vec3(cs*n.x - sn*n.y, sn*n.x + cs*n.y, n.z);
   vec3 N = normalize(vN), V = normalize(cameraPosition - vW);
-  float h = fbm(q * 3. + uSeed);
-  if (uDeep > .01) h += (fbm(q * 34. + uSeed) - .5) * .09 * uDeep; // close up, the ground has finer grain
-  vec3 alb; float spec = 0., emis = 0.;
-  if (uType < .5) { float cr = fbm(q * 9. + uSeed * 1.7); alb = mix(uA, uB, smoothstep(.3, .7, h)) * (.65 + .7 * cr); }
-  else if (uType < 1.5) {
-    float land = smoothstep(.5, .53, h);
-    alb = mix(mix(uA * .45, uA, smoothstep(.3, .5, h)), mix(uB, uC, smoothstep(.56, .74, h)), land);
-    float ice = smoothstep(.74, .86, abs(q.y) + (h - .5) * .35); alb = mix(alb, vec3(.88, .94, 1.), ice);
-    float cloud = smoothstep(.5, .72, fbm(q * 5. + vec3(uSpin * 2., 0., uSeed * 3.)));
-    alb = mix(alb, vec3(1.), cloud * .85); spec = (1. - land) * (1. - ice) * (1. - cloud);
+  float freq = uTerrain.x, sea = uTerrain.y, iceLine = uTerrain.z;
+  float density = uWeather.x, clouds = uWeather.y, drift = uTime * uWeather.z;
+  vec3 p = q * freq + uOffset;
+  float h = fbm(p), detail = fbm(p * 3.6);
+  h += (detail - .5) * .18;
+  float relief = h + .26 * detail, spec = 0., water = 0.;
+  vec3 alb, emission = vec3(0.);
+  if (uType < .5) {
+    float crater = craters(p * 1.65) + .55 * craters(p * 4.7);
+    relief += .65 * crater;
+    alb = mix(uA, uB, smoothstep(.29,.71,h + crater)) * (.65 + detail);
+    alb = mix(alb, uC, smoothstep(.13,.4,crater));
+  } else if (uType < 1.5 || (uType > 5.5 && uType < 6.5)) {
+    float land = smoothstep(sea-.006, sea+.008, h);
+    vec3 shallows = uType > 5.5 ? uB : vec3(.025,.46,.49);
+    vec3 ocean = mix(uA * (.32 + detail), shallows, smoothstep(sea-.12, sea, h));
+    vec3 soil = uType > 5.5 ? uC : mix(uB, uC, smoothstep(sea+.05,sea+.22,h));
+    soil = mix(vec3(.93,.81,.53), soil * (.52 + detail), smoothstep(sea, sea+.018, h));
+    float ice = smoothstep(iceLine-.04, iceLine+.035, abs(q.y) + (detail-.5)*.22);
+    alb = mix(mix(ocean, soil, land), vec3(.82,.93,1.), ice);
+    water = (1. - land) * (1. - ice); spec = water;
+  } else if (uType < 2.5) {
+    float dunes = sin(130. * (q.y + .22 * h) + 9. * detail);
+    float canyon = 1. - smoothstep(.003,.027,abs(h-sea));
+    relief += .015 * dunes - .2 * canyon;
+    alb = mix(uA, uB, smoothstep(.28,.66,h)) * (1. + .09*dunes - .55*canyon);
+    alb = mix(alb,uC,smoothstep(.56,.8,detail) * .84);
+  } else if (uType < 3.5) {
+    float shelf = abs(detail + .28 * h - .64);
+    alb = mix(uA, mix(uB,uC,smoothstep(.32,.66,h)), smoothstep(.0,.045,shelf));
+    spec = .5;
+    emission = uAtm * .095 * (1. - smoothstep(.0,.014,shelf));
+  } else if (uType < 4.5) {
+    // A tilted belt system with turbulent shear and an elliptical storm.
+    vec2 eye = vec2(q.x * .68, q.y - .24 * sin(uOffset.x));
+    float storm = length(eye) + .04 * (detail-.5);
+    float vortex = (1. - smoothstep(.04,.25,storm)) * smoothstep(.35,.65,q.z);
+    float lat = q.y + .065 * (detail-.5) + .18 * (h-.5);
+    float bands = sin(lat * (13. + freq * 6.)) + .36 * sin(lat * 103.);
+    alb = mix(uA,uB,smoothstep(-.82,.72,bands));
+    alb = mix(alb,uC,smoothstep(.56,.79,detail) * .75);
+    alb = mix(alb,mix(uA,uC,.5 + .48 * cos(85.*storm + detail*5.)),vortex);
+    relief = .6; water = 1.;
+  } else if (uType < 5.5) {
+    float lava = (1. - smoothstep(.0,.026,abs(h-sea))) * smoothstep(.39,.62,detail);
+    alb = mix(uA,uB,smoothstep(.24,.76,h));
+    emission = mix(uC,vec3(1.,.42,.04),.55) * lava * .52;
+  } else {
+    float veins = smoothstep(.56,.72,detail) * (1. - smoothstep(.015,.09,abs(h-sea)));
+    alb = mix(uA,uB,smoothstep(.33,.72,h + .18 * sin(24.*detail)));
+    emission = uC * veins * (1. + .18 * sin(uTime * .6 + h*24.));
+    spec = .28;
   }
-  else if (uType < 2.5) { float d2 = fbm(q * 8. + uSeed * 2.); alb = mix(mix(uA, uB, smoothstep(.34, .7, h)), uC, smoothstep(.58, .8, d2) * .65); alb = mix(alb, vec3(.9, .86, .8), smoothstep(.86, .93, abs(q.y) + (h - .5) * .2)); }
-  else if (uType < 3.5) { float cr = abs(fbm(q * 7. + uSeed) - .5) * 2.; alb = mix(uC, mix(uA, uB, smoothstep(.2, .8, h)), smoothstep(0., .1, cr)); spec = .5; }
-  else if (uType < 4.5) {
-    float w = fbm(q * vec3(1.5, 6., 1.5) + uSeed), band = sin(q.y * 15. + w * 5.) * .5 + .5;
-    alb = mix(mix(uA, uB, band), uC, smoothstep(.56, .86, fbm(q * vec3(3., 13., 3.) + uSeed * 2.)) * .8);
+  if (clouds > .01) {
+    vec3 wind = vec3(q.x*cos(drift) - q.z*sin(drift),q.y,q.z*cos(drift) + q.x*sin(drift));
+    float cloud = smoothstep(.46,.71,fbm(wind * 5. + uOffset.zyx + .45 * h)) * clouds;
+    alb = mix(alb,vec3(.96,.97,1.),cloud);
+    spec *= 1. - cloud;
+    emission *= 1. - cloud;
   }
-  else {
-    float cr = abs(fbm(q * 6. + uSeed) - .5) * 2.; alb = mix(uA, uB, h) * (.7 + .6 * fbm(q * 12. + uSeed));
-    emis = smoothstep(.07, 0., cr) * smoothstep(.42, .6, fbm(q * 2.2 + uSeed * 3.)); // rivers of fire, in the regions that are still molten
-    if (uDeep > .01) emis += smoothstep(.05, 0., abs(fbm(q * 24. + uSeed) - .5) * 2.) * .5 * uDeep * smoothstep(.4, .6, fbm(q * 2.2 + uSeed * 3.));
-  }
-  float ndl = dot(N, uL), day = smoothstep(-.14, .4, ndl), ndv = max(dot(N, V), 0.);
+  float ndl = dot(N, uL), ndv = clamp(dot(N,V),0.,1.);
+  float day = smoothstep(-.02 - .14*density,.16 + .19*density,ndl);
   vec3 col = alb * (day * 1.3 + .1);
-  col += spec * pow(max(dot(N, normalize(uL + V)), 0.), 70.) * .9 * day;
-  col += uAtm * pow(1. - ndv, 3.) * (day * 1. + .16);
-  col += vec3(1., .32, .07) * emis * mix(1.7, .9, uDeep);
-  gl_FragColor = vec4(col * uDim, 1.);
+  if (uDeep > .001) {
+    relief += .072 * fbm(p * 24.);
+    vec3 dx = dFdx(vW), dy = dFdy(vW);
+    vec3 slope = dFdx(relief) * cross(dy, N) + dFdy(relief) * cross(N, dx);
+    vec3 rock = normalize(N - .009 * slope / max(1e-9, abs(dot(dx, cross(dy, N)))));
+    float diffuse = mix(max(0.,dot(rock,uL)), max(0.,ndl), water);
+    vec3 night = (vec3(.009,.016,.037) + .088 * alb) * (.38 + relief);
+    vec3 sunlight = mix(vec3(1.),vec3(1.,.73,.54),density * (1. - smoothstep(.0,.38,ndl)));
+    col = mix(col, night + alb * sunlight * diffuse * day * 1.4, uDeep);
+  }
+  col += spec * pow(max(dot(N,normalize(uL+V)),0.),70.) * 1.4 * day;
+  col += uAtm * density * pow(1. - ndv,3.) * (day + .16 + uDeep * .45);
+  gl_FragColor = vec4((col + emission) * uDim, uOpacity);
 }`
-const PALETTES = [
-  [[[.3, .28, .27], [.5, .47, .44], [.2, .2, .2], [.2, .2, .26]]],
-  [[[.02, .13, .4], [.1, .3, .09], [.42, .36, .26], [.28, .52, 1]], [[.02, .22, .34], [.3, .3, .1], [.5, .4, .3], [.3, .7, .9]]],
-  [[[.5, .22, .09], [.76, .46, .2], [.28, .12, .07], [.8, .5, .28]], [[.56, .4, .2], [.8, .66, .4], [.36, .2, .12], [.8, .7, .45]]],
-  [[[.5, .68, .88], [.84, .92, 1], [.16, .36, .58], [.45, .75, 1]]],
-  [[[.66, .48, .32], [.88, .8, .64], [.5, .2, .12], [.8, .7, .5]], [[.07, .2, .62], [.24, .48, .86], [.75, .86, 1], [.3, .5, 1]], [[.74, .64, .4], [.92, .86, .62], [.56, .46, .28], [.85, .78, .5]], [[.38, .2, .55], [.7, .5, .82], [.9, .78, .95], [.6, .4, .9]], [[.1, .4, .36], [.4, .74, .62], [.85, .95, .85], [.3, .8, .7]]],
-  [[[.05, .04, .04], [.17, .09, .07], [0, 0, 0], [.9, .25, .08]]],
-]
-const planets = new Map() // prompt id → { mesh, ring, moons, orbit, kind }
-function makePlanet(p) {
-  const seed = (hash(p.id) % 1000) / 10
-  const uniforms = { uSeed: { value: seed }, uType: { value: 0 }, uDim: { value: 1 }, uSpin: { value: 0 }, uDeep: { value: 0 }, uL: { value: new THREE.Vector3(1, 0, 0) }, uA: { value: new THREE.Vector3() }, uB: { value: new THREE.Vector3() }, uC: { value: new THREE.Vector3() }, uAtm: { value: new THREE.Vector3() } }
+// Each failure gets a small curved patch, tangent to its call's location. Work
+// stays proportional to the area of the cracks, even on a very large planet.
+const scarMaterial = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false,
+  vertexShader: `
+    attribute vec3 aSite;
+    attribute vec2 aFault;
+    varying vec2 vP, vFault;
+    void main() {
+      vec3 axis = abs(aSite.y) < .93 ? vec3(0.,1.,0.) : vec3(1.,0.,0.);
+      vec3 east = normalize(cross(axis,aSite)), north = cross(aSite,east);
+      vP = position.xy; vFault = aFault;
+      vec3 n = normalize(aSite + .225 * (east*vP.x + north*vP.y));
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(1.002 * n, 1.);
+    }`,
+  fragmentShader: `
+    varying vec2 vP, vFault;
+    ${NOISE}
+    void main() {
+      float r = length(vP), seed = vFault.x;
+      float envelope = vFault.y * (1. - smoothstep(.58,1.,r));
+      float width = max(.012, .48 * fwidth(r));
+      if (envelope < .001) discard;
+      // Warp radial fault lines with two scales of noise. The shorter
+      // secondary fissures branch off partway down each arm.
+      float jitter = .21 * (vnoise(vec3(vP * 9.,seed)) - .5)
+                   + .072 * (vnoise(vec3(vP * 24.,seed)) - .5);
+      float theta = atan(vP.y,vP.x) + seed;
+      float primary = sin(theta * 2.5 + .31 * sin(theta + seed)) * r * .4;
+      float d = abs(primary + jitter);
+      if (r > .31) d = min(d,abs(primary + jitter - .43 * (r - .31)) + .009);
+      float core = 1. - smoothstep(.0, width * 1.7, d);
+      float glow = exp(-d * 19.);
+      vec3 color = vec3(.51,.008,.01) * glow + vec3(3.6,.21,.055) * core;
+      gl_FragColor = vec4(color, envelope * min(1.,glow + core));
+    }`,
+})
+function scarMesh(count) {
+  const geometry = new THREE.InstancedBufferGeometry().copy(new THREE.PlaneGeometry(2, 2, 10, 10))
+  const data = new THREE.InstancedInterleavedBuffer(new Float32Array(count * 5), 5)
+  data.setUsage(THREE.DynamicDrawUsage)
+  geometry.setAttribute('aSite', new THREE.InterleavedBufferAttribute(data, 3, 0))
+  geometry.setAttribute('aFault', new THREE.InterleavedBufferAttribute(data, 2, 3))
+  geometry.instanceCount = 0
+  return new THREE.Mesh(geometry, scarMaterial)
+}
+function stepScars(o, p) {
+  if (!p.scars.length) {
+    if (o.scars) o.scars.visible = false
+    return
+  }
+  if (!o.scars || o.scars.geometry.attributes.aSite.count < p.scars.length) {
+    if (o.scars) { o.mesh.remove(o.scars); o.scars.geometry.dispose() }
+    o.scars = scarMesh(p.scars.length * 2)
+    o.mesh.add(o.scars)
+  }
+  const data = o.scars.geometry.attributes.aSite.data
+  let i = 0
+  for (const scar of p.scars) {
+    if (!scar.call.fracture) continue
+    data.array.set(scar.normal, i)
+    data.array[i + 3] = scar.seed
+    data.array[i + 4] = scar.call.fracture * p.opacity
+    i += 5
+  }
+  o.scars.visible = i > 0
+  o.scars.geometry.instanceCount = i / 5
+  data.needsUpdate = true
+}
+
+const planets = new Map()
+function makePlanet(world) {
+  const vector = values => ({ value: new THREE.Vector3(...values) })
+  const uniforms = {
+    uTime, uOpacity: { value: 1 }, uType: { value: world.type }, uTilt: { value: world.tilt },
+    uDim: { value: 1 }, uDeep: { value: 0 }, uL: vector([1, 0, 0]),
+    uA: vector(world.low), uB: vector(world.high), uC: vector(world.accent), uAtm: vector(world.atmosphere),
+    uOffset: vector(world.offset), uTerrain: vector([world.frequency, world.sea, world.ice]),
+    uWeather: vector([world.density, world.cloud, world.drift]),
+  }
   const mesh = new THREE.Mesh(sphere, new THREE.ShaderMaterial({ uniforms, vertexShader: PLANET_VS, fragmentShader: PLANET_FS }))
   const ring = new THREE.Mesh(ringGeo, new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: { uSeed: uniforms.uSeed, uDim: uniforms.uDim, uColor: uniforms.uB },
+    transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: { uSeed: { value: world.ringPhase }, uWidth: { value: world.ringWidth }, uOpacity: uniforms.uOpacity, uDim: { value: 1 }, uColor: vector(world.ringColor) },
     vertexShader: `varying vec2 vP; void main() { vP = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }`,
-    fragmentShader: `uniform float uSeed, uDim; uniform vec3 uColor; varying vec2 vP;
-      void main() { float t = (length(vP) - 1.4) / .85, b = (.5 + .5 * sin(t * 40. + uSeed)) * (.55 + .45 * sin(t * 11. + uSeed * 2.)); gl_FragColor = vec4(uColor * .8 * uDim, smoothstep(0., .05, t) * smoothstep(1., .93, t) * (.2 + .6 * b) * uDim); }`,
+    fragmentShader: `uniform float uSeed, uWidth, uDim, uOpacity; uniform vec3 uColor; varying vec2 vP;
+      void main() { float t = (length(vP) - 1.4) / (.85 * uWidth), b = (.5 + .5 * sin(t * 40. + uSeed)) * (.55 + .45 * sin(t * 11. + uSeed * 2.)); gl_FragColor = vec4(uColor * .8 * uDim, smoothstep(0., .05, t) * (1. - smoothstep(.93, 1., t)) * (.2 + .6 * b) * uDim * uOpacity); }`,
   }))
-  ring.rotation.set(-Math.PI / 2 + .32 + (seed % 7) * .04, 0, .2)
+  ring.rotation.set(-Math.PI / 2, 0, -world.tilt, 'ZXY')
   mesh.add(ring)
   // a moon for each agent the prompt sent out: bare rock, lit by the same sun
-  const mu = { ...uniforms, uSeed: { value: seed + 31 }, uType: { value: 0 }, uDeep: { value: 0 }, uA: { value: new THREE.Vector3(.34, .32, .3) }, uB: { value: new THREE.Vector3(.56, .53, .5) }, uAtm: { value: new THREE.Vector3(.1, .1, .13) } }
+  const mu = {
+    ...uniforms, uOffset: vector(world.offset.map(v => v + 31)), uType: { value: 0 },
+    uDeep: { value: 0 }, uA: vector([.16, .15, .14]), uB: vector([.56, .53, .5]), uWeather: vector([0, 0, 0]),
+  }
   const moonMat = new THREE.ShaderMaterial({ uniforms: mu, vertexShader: PLANET_VS, fragmentShader: PLANET_FS })
   const moons = Array.from({ length: 4 }, () => new THREE.Mesh(moonGeo, moonMat))
   const orbit = new THREE.Line(circle, new THREE.LineBasicMaterial({ ...add, color: 0x6f8fd8, opacity: 0 }))
   orbit.frustumCulled = false
-  const o = { mesh, ring, moons, moonMat, orbit, kind: -1, seed, deep: 0, spin: seed, yaw: 0 }
+  const o = { mesh, ring, moons, moonMat, orbit, key: world.key, deep: 0, yaw: 0 }
   scene.add(mesh, orbit, ...moons)
-  planets.set(p.id, o)
+  planets.set(world.key, o)
   return o
 }
 function dropPlanet(id, o) {
   scene.remove(o.mesh, o.orbit, ...o.moons)
   o.mesh.material.dispose(); o.ring.material.dispose(); o.moonMat.dispose(); o.orbit.material.dispose()
+  o.scars?.geometry.dispose()
   planets.delete(id)
 }
+export function planetRadius(p, depth) {
+  const birth = swell(p.grow) * Math.min(1, p.grow * 2)
+  return lerp((p.rad ?? planetOf(p).radius) * birth, PLANET_R, depth)
+}
 function stepPlanets(s) {
+  atmosphere.visible = !!s.focusP
   const seen = new Set(), star = s.sun ? s.sun.pos : null
   if (s.level >= 2 && star) for (const p of s.prompts) {
-    seen.add(p.id)
-    const o = planets.get(p.id) || makePlanet(p), k = planetOf(p), u = o.mesh.material.uniforms
-    if (k.type !== o.kind) {
-      o.kind = k.type
-      const set = PALETTES[k.type], pal = set[Math.floor(o.seed * 7) % set.length]
-      u.uType.value = k.type; u.uA.value.set(...pal[0]); u.uB.value.set(...pal[1]); u.uC.value.set(...pal[2]); u.uAtm.value.set(...pal[3])
-    }
-    // the world you have gone down to swells until it fills the view beneath the fleet
+    const world = p.world
+    seen.add(world.key)
+    const o = planets.get(world.key) || makePlanet(world), k = planetOf(p), u = o.mesh.material.uniforms
+    // the world you have gone down to swells until it fills the view in the foreground
     const mine = p === s.focusP
-    o.deep = lerp(o.deep, mine ? s.deep : 0, mine ? 1 : .15)
-    const g = swell(p.grow) * Math.min(1, p.grow * 2), R = lerp(p.rad * g, PLANET_R, o.deep), dim = mine ? 1 : p.alpha
-    o.mesh.visible = g > .01 && dim > .02
+    o.deep = mine ? s.deep : Math.min(o.deep, s.deep)
+    const g = swell(p.grow) * Math.min(1, p.grow * 2), R = planetRadius(p, o.deep), dim = mine ? lerp(p.alpha, 1, o.deep) : p.alpha
+    // Fade coverage rather than darkening an opaque silhouette. The focused
+    // world keeps writing depth so its far-side trails stay occluded.
+    const opacity = u.uOpacity.value = p.opacity
+    for (const material of [o.mesh.material, o.moonMat]) {
+      material.transparent = opacity < 1
+      material.depthWrite = opacity === 1
+    }
+    o.mesh.visible = g > .01 && dim > .02 && opacity > .001
     o.mesh.position.set(p.pos[0], p.pos[1], p.pos[2]); o.mesh.scale.setScalar(Math.max(1e-5, R))
     const lx = star[0] - p.pos[0], ly = star[1] - p.pos[1] + .25 * o.deep * Math.hypot(star[0] - p.pos[0], star[2] - p.pos[2]), lz = star[2] - p.pos[2], ll = Math.hypot(lx, ly, lz) || 1
     u.uL.value.set(lx / ll, ly / ll, lz / ll)
-    if (mine) light.copy(u.uL.value)
+    if (o.deep > .001 && p.dusk) {
+      // Keep the dusk light fixed in world space as the user orbits the globe.
+      u.uL.value.lerp(dusk.fromArray(p.dusk), o.deep).normalize()
+    }
+    if (mine) {
+      light.copy(u.uL.value)
+      atmosphere.position.copy(o.mesh.position)
+      atmosphere.scale.setScalar(R * 1.09)
+      atmosphere.material.uniforms.uFade.value = o.deep * world.density
+      atmosphere.material.uniforms.uTint.value.copy(u.uAtm.value)
+    }
     // a little dimmed once you are down at it, so what is built on it stands out
-    u.uDim.value = dim * lerp(1, k.type === 3 ? .4 : k.type === 4 ? .5 : .7, o.deep); u.uDeep.value = o.deep
-    // a world turns by itself until you go down to it; then it turns only as main.js turns it, and its ground stays under its outposts
-    o.spin += s.dt * .05 * (1 - o.deep); if (mine) o.yaw = p.yaw || 0
-    u.uSpin.value = o.spin - o.yaw
-    o.ring.visible = k.type === 4 && o.deep < .1
-    k.moons && o.deep < .1 && o.mesh.visible ? o.moons.forEach((m, i) => {
+    u.uDim.value = dim * lerp(1, world.type === 3 ? .62 : .85, o.deep); u.uDeep.value = o.deep
+    // Terrain, rings and scars share local coordinates with the route.
+    if (mine) o.yaw = p.yaw || 0
+    o.mesh.rotation.y = -o.yaw
+    if (o.mesh.visible) stepScars(o, p)
+    const orbitFade = Math.max(0, 1 - o.deep * 2.5)
+    o.ring.visible = world.rings && orbitFade > 0
+    o.ring.material.uniforms.uDim.value = dim * orbitFade
+    k.moons && orbitFade > 0 && o.mesh.visible ? o.moons.forEach((m, i) => {
       m.visible = i < k.moons
-      const a = s.time * (.09 + i * .03) + o.seed + i * 2.1, d = R * (2.7 + i * .75)
-      m.position.set(p.pos[0] + Math.cos(a) * d, p.pos[1] + Math.sin(a * .7 + i) * d * .12, p.pos[2] + Math.sin(a) * d); m.scale.setScalar(R * (.2 - i * .025))
+      const a = s.time * (.09 + i * .03) + world.ringPhase + i * 2.1, d = R * (2.7 + i * .75)
+      m.position.set(p.pos[0] + Math.cos(a) * d, p.pos[1] + Math.sin(a * .7 + i) * d * .12, p.pos[2] + Math.sin(a) * d); m.scale.setScalar(R * (.2 - i * .025) * orbitFade)
     }) : o.moons.forEach(m => (m.visible = false))
     // its orbit: brightest for the newest prompts, gone once you are down at a world
-    const rr = Math.hypot(p.pos[0] - star[0], p.pos[2] - star[2]), want = s.level === 2 ? (.1 + .5 * Math.exp(-p.k / 6)) * Math.min(1, p.grow * 2) * (p === s.hover ? 1.8 : 1) : 0
+    const rr = Math.hypot(p.pos[0] - star[0], p.pos[2] - star[2]), want = (1 - s.deep) * (.1 + .5 * Math.exp(-p.k / 6)) * Math.min(1, p.grow * 2) * (p === s.hover ? 1.8 : 1)
     o.orbit.material.opacity = lerp(o.orbit.material.opacity, want, .1)
     o.orbit.visible = o.orbit.material.opacity > .01
     o.orbit.position.set(star[0], star[1], star[2]); o.orbit.scale.setScalar(Math.max(1e-4, rr))
@@ -468,111 +678,105 @@ function stepPlanets(s) {
   for (const [id, o] of planets) if (!seen.has(id)) dropPlanet(id, o)
 }
 
-// ───────────────────────── what a prompt built: an outpost, a satellite or a beacon for each call
-// Each model is drawn with x to its right, y straight up from the planet, z the way it is heading.
-const fleet = new THREE.Group(), models = {}
-let fleetCap = 0
-const flat = parts => { const g = mergeGeometries(parts.map(g => (g.index ? g.toNonIndexed() : g))); g.computeVertexNormals(); return g }
-const GEO = {
-  // a colony, low and wide: a six-sided apron, a glass dome in the middle, three small domes round it
-  // joined to it by tunnels, a dish to one side, and a landing light at each corner of the apron
-  post: () => {
-    const at = (g, deg, r, y = 0) => g.translate(Math.cos(deg * Math.PI / 180) * r, y, Math.sin(deg * Math.PI / 180) * r)
-    const half = r => new THREE.SphereGeometry(r, 12, 6, 0, 6.2831853, 0, Math.PI / 2)
-    return flat([
-      new THREE.CylinderGeometry(.66, .72, .06, 6).translate(0, .03, 0),
-      half(.3).translate(0, .06, 0),
-      ...[90, 210, 330].flatMap(d => [at(half(.15), d, .43, .06), at(new THREE.BoxGeometry(.2, .07, .08).rotateY(-d * Math.PI / 180), d, .3, .095)]),
-      at(new THREE.CylinderGeometry(.016, .016, .2, 5), 30, .45, .16), at(new THREE.ConeGeometry(.1, .06, 8).rotateZ(.6), 30, .45, .28),
-      ...[0, 60, 120, 180, 240, 300].map(d => at(new THREE.BoxGeometry(.06, .05, .06), d, .62, .085)),
-    ])
-  },
-  // a body, two solar panels, a dish pointed at the ground, an aerial
-  sat: () => flat([
-    new THREE.BoxGeometry(.3, .26, .46),
-    new THREE.BoxGeometry(.74, .02, .3).translate(.56, 0, 0), new THREE.BoxGeometry(.74, .02, .3).translate(-.56, 0, 0),
-    new THREE.ConeGeometry(.17, .13, 10).translate(0, -.2, 0),
-    new THREE.CylinderGeometry(.014, .014, .32, 4).translate(0, .29, 0),
-  ]),
-  beacon: () => flat([new THREE.OctahedronGeometry(.5)]),
+// The back of a slightly larger sphere is visible only beyond the solid planet's limb.
+let atmosphere, trails
+function makeTrails() {
+  atmosphere = new THREE.Mesh(sphere, new THREE.ShaderMaterial({
+    ...add, side: THREE.BackSide, uniforms: { uL: { value: light }, uTint: { value: new THREE.Vector3() }, uFade: { value: 0 } },
+    vertexShader: PLANET_VS,
+    fragmentShader: `uniform vec3 uL, uTint; uniform float uFade; varying vec3 vN, vW;
+      void main() {
+        vec3 N = normalize(vN);
+        float edge = dot(N, normalize(vW - cameraPosition));
+        float haze = pow(smoothstep(.04, .45, edge), 3.);
+        float sun = smoothstep(-.48, .75, dot(N, uL));
+        gl_FragColor = vec4(uTint * haze * (.19 + 1.25 * sun) * uFade, 1.);
+      }`,
+  }))
+  trails = new THREE.Mesh(trailGeometry(64), new THREE.ShaderMaterial({
+    ...add, side: THREE.DoubleSide, uniforms: { uTime },
+    vertexShader: `
+      uniform float uTime;
+      attribute vec3 aStart, aEnd;
+      attribute vec4 aPath;
+      varying vec2 vUV; varying vec3 vStyle;
+      void main() {
+        float t = uv.x * aPath.x, height = uv.y * 2. - 1.;
+        float branch = aPath.y, phase = aPath.z;
+        vec3 n = normalize(mix(aStart, aEnd, t));
+        vec3 tangent = cross(aStart, aEnd);
+        vec3 side = tangent / max(length(tangent), .00001);
+        float radius = mix(length(aStart), length(aEnd), t);
+        float arch = sin(3.14159 * t);
+        float wave = sin(phase + t * 3. + uTime * .7);
+        vec3 p = n * (radius + arch * (.002 + branch * .009));
+        p += side * (.007 * height + arch * (.006 * sin(phase) + branch * .008 * wave));
+        // The luminous base of the curtain follows the calls, its upper fringe sways.
+        p += branch * height * (.052 * n + .029 * side) * (1. + .18 * wave);
+        vUV = vec2(t, height); vStyle = aPath.yzw;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.);
+      }`,
+    fragmentShader: `
+      uniform float uTime;
+      varying vec2 vUV; varying vec3 vStyle;
+      void main() {
+        float x = vUV.x, h = vUV.y, d = abs(h), phase = vStyle.y;
+        float pulse = pow(.5 + .5 * cos(x * 5. - uTime * 2.4 + phase), 8.);
+        vec3 glow = vec3(.48,.69,1.) * (exp(-d * 6.) + .16 * (1. - d)) * (.5 + .65 * pulse);
+        if (vStyle.x > .5) {
+          float rays = .72 + .18 * sin(x * 47. + phase + uTime) + .1 * sin(x * 93. - uTime);
+          vec3 tint = mix(vec3(.035,1.,.68), vec3(.48,.18,1.), smoothstep(-.15,.72,h));
+          glow = .62 * tint * rays * (exp(-d * 18.) + .51 * pow(1. - d, 2.)) * (.88 + pulse);
+        }
+        gl_FragColor = vec4(glow * vStyle.z, 1.);
+      }`,
+  }))
+  trails.frustumCulled = false
+  scene.add(atmosphere, trails)
 }
-const SHIP_VS = `attribute vec3 aCol; attribute float aGlow; varying vec3 vW, vN, vCol, vObj; varying float vGlow;
-  void main() { vObj = position; vCol = pow(aCol, vec3(2.2)); vGlow = aGlow; vN = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal); vec4 w = modelMatrix * instanceMatrix * vec4(position, 1.); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`
-const SHIP_FS = `uniform vec3 uL; uniform float uKind; varying vec3 vW, vN, vCol, vObj; varying float vGlow;
-  void main() {
-    vec3 N = normalize(vN), V = normalize(cameraPosition - vW); float ndv = abs(dot(N, V)), ndl = max(dot(N, uL), 0.);
-    vec3 metal = mix(vec3(.4, .43, .5), vCol, .28) * (ndl * 1.2 + .2) + vCol * pow(1. - ndv, 2.) * .4, col;
-    if (uKind < .5) { // colony: dark on any ground, with its own colour only as light
-      float rr = length(vObj.xz), up = step(.062, vObj.y);
-      float panes = step(.14, fract(atan(vObj.z, vObj.x) * 1.9099)) * step(.16, fract(vObj.y * 11.)); // the big dome is glass, in frames
-      float dome = step(rr, .31) * up, pods = step(.31, rr) * step(rr, .58) * step(.1, vObj.y), corner = step(.58, rr) * up;
-      vec3 hull = mix(vec3(.07, .08, .11), vCol * .35, .4) * (ndl * 1.1 + .3) + vCol * pow(1. - ndv, 2.) * .5;
-      col = mix(vec3(.012, .015, .024) * (ndl + .4), hull, up) + vCol * (dome * panes * (1.7 + 1.6 * vGlow) + pods * (.8 + 1.2 * vGlow) + corner * (3.2 + 3. * vGlow));
-    } else if (uKind < 1.5) { // satellite: dark blue panels that catch the sun, a lit face and aerial
-      float panel = step(.2, abs(vObj.x));
-      vec3 glass = vec3(.03, .08, .3) * (ndl * 1.4 + .25) + vec3(.5, .7, 1.) * pow(max(dot(N, normalize(uL + V)), 0.), 30.) * .8;
-      col = mix(metal, glass, panel) + vCol * (1. - panel) * (step(.19, vObj.z) + step(.3, vObj.y) * 2.) * (.7 + 2.2 * vGlow);
-    } else col = vCol * (.9 + .9 * ndv + vGlow); // beacon: all light
-    gl_FragColor = vec4(col, 1.);
-  }`
-const KINDS = ['post', 'sat', 'beacon']
-const fleetMats = KINDS.map((_, kind) => new THREE.ShaderMaterial({ uniforms: { uL: { value: light }, uKind: { value: kind } }, vertexShader: SHIP_VS, fragmentShader: SHIP_FS }))
-function makeShips() {
-  scene.add(fleet)
-  growFleet(256)
+function trailGeometry(count) {
+  const g = new THREE.InstancedBufferGeometry().copy(new THREE.PlaneGeometry(1, 1, 16, 1))
+  const ib = new THREE.InstancedInterleavedBuffer(new Float32Array(count * 10), 10)
+  ib.setUsage(THREE.DynamicDrawUsage)
+  g.setAttribute('aStart', new THREE.InterleavedBufferAttribute(ib, 3, 0))
+  g.setAttribute('aEnd', new THREE.InterleavedBufferAttribute(ib, 3, 3))
+  g.setAttribute('aPath', new THREE.InterleavedBufferAttribute(ib, 4, 6))
+  g.instanceCount = 0
+  return g
 }
-function growFleet(n) {
-  fleetCap = n
-  KINDS.forEach((name, kind) => {
-    if (models[name]) { fleet.remove(models[name]); models[name].geometry.dispose() }
-    const g = GEO[name]()
-    g.setAttribute('aCol', new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3)); g.setAttribute('aGlow', new THREE.InstancedBufferAttribute(new Float32Array(n), 1))
-    const m = (models[name] = new THREE.InstancedMesh(g, fleetMats[kind], n))
-    m.frustumCulled = false; m.count = 0
-    fleet.add(m)
-  })
-}
-function stepShips(s) {
-  const chain = s.level === 3 && s.focusP ? s.chain : [], count = { post: 0, sat: 0, beacon: 0 }
-  if (chain.length > fleetCap) growFleet(chain.length * 2)
-  if (chain.length) {
-    const at = s.focusP.pos
-    fleet.position.set(at[0], at[1], at[2])
-    for (const t of chain) {
-      const g = swell(t.grow) * Math.min(1, t.grow * 2)
-      if (g < .01 || !t.dir) continue
-      const m = models[t.model], i = count[t.model]++, e = m.instanceMatrix.array, o = i * 16
-      let f = t.dir
-      if (t.model === 'beacon') { const a = s.time * .6 + (t.phase || 0), c = Math.cos(a), sn = Math.sin(a), ox = t.pos[0] - at[0], oy = t.pos[1] - at[1], oz = t.pos[2] - at[2], ol = Math.hypot(ox, oy, oz) || 1; f = [f[0] * c + (oy * f[2] - oz * f[1]) / ol * sn, f[1] * c + (oz * f[0] - ox * f[2]) / ol * sn, f[2] * c + (ox * f[1] - oy * f[0]) / ol * sn] } // it turns on the spot
-      // up is straight out from the planet's centre
-      const ox = t.pos[0] - at[0], oy = t.pos[1] - at[1], oz = t.pos[2] - at[2]
-      let rx = oy * f[2] - oz * f[1], ry = oz * f[0] - ox * f[2], rz = ox * f[1] - oy * f[0], rl = Math.hypot(rx, ry, rz) // right = up × forward
-      if (rl < 1e-6) { rx = 1; ry = 0; rz = 0; rl = 1 }
-      rx /= rl; ry /= rl; rz /= rl
-      const ol = Math.hypot(ox, oy, oz) || 1, ux = ox / ol, uy = oy / ol, uz = oz / ol
-      const fx = ry * uz - rz * uy, fy = rz * ux - rx * uz, fz = rx * uy - ry * ux // forward again, squared up: right × up
-      const L = t.len * g * (t.model === 'beacon' ? .55 : 1)
-      e[o] = rx * L; e[o + 1] = ry * L; e[o + 2] = rz * L; e[o + 3] = 0
-      e[o + 4] = ux * L; e[o + 5] = uy * L; e[o + 6] = uz * L; e[o + 7] = 0
-      e[o + 8] = fx * L; e[o + 9] = fy * L; e[o + 10] = fz * L; e[o + 11] = 0
-      e[o + 12] = ox; e[o + 13] = oy; e[o + 14] = oz; e[o + 15] = 1
-      const c = m.geometry.attributes.aCol.array; c[i * 3] = t.col[0]; c[i * 3 + 1] = t.col[1]; c[i * 3 + 2] = t.col[2]
-      m.geometry.attributes.aGlow.array[i] = t.lit || 0
-    }
+function stepTrails(s) {
+  trails.visible = !!s.focusP && s.chain.length > 1
+  if (!trails.visible) return
+  trails.position.set(...s.focusP.pos)
+  trails.scale.setScalar(s.scale)
+  trails.rotation.y = -s.focusP.yaw
+  if (trails.geometry.attributes.aStart.count < s.chain.length) {
+    trails.geometry.dispose()
+    trails.geometry = trailGeometry(s.chain.length * 2)
   }
-  for (const name of KINDS) { const m = models[name], n = count[name]; m.count = n; m.visible = n > 0; if (n) { m.instanceMatrix.needsUpdate = true; m.geometry.attributes.aCol.needsUpdate = true; m.geometry.attributes.aGlow.needsUpdate = true } }
+  const ib = trails.geometry.attributes.aStart.data
+  let i = 0
+  for (const t of s.chain) {
+    if (!t.prev || !t.gain) continue
+    ib.array.set(t.prev.rel, i); ib.array.set(t.rel, i + 3)
+    ib.array[i + 6] = t.progress
+    ib.array[i + 7] = t.up ? 1 : 0
+    ib.array[i + 8] = t.phase
+    ib.array[i + 9] = t.gain * t.prev.progress
+    i += 10
+  }
+  trails.geometry.instanceCount = i / 10
+  ib.clearUpdateRanges(); ib.addUpdateRange(0, i); ib.needsUpdate = true
 }
 
 // ───────────────────────── one frame
-// s: { time, dt, eye, dist, pxScale, level, deep, clusters, focusC, focusP, prompts, chain, sun, hover, status, nSprite, nLine }
+// s: { time, dt, eye, dist, pxScale, level, deep, clusters, focusC, focusP, prompts, chain, sun, hover, status, nSprite, scale }
 export function render(s) {
   uTime.value = s.time; uPx.value = s.pxScale
   stepDust(s.eye, s.dist); stepGalaxies(s)
-  for (const [obj, n, stride] of [[sprites, s.nSprite, 10], [lines, s.nLine, 7]]) {
-    const ib = obj.geometry.userData.ib
-    obj.geometry.setDrawRange(0, n); obj.visible = n > 0
-    ib.clearUpdateRanges(); ib.addUpdateRange(0, n * stride); ib.needsUpdate = true
-  }
-  stepPlanets(s); stepSun(s); stepShips(s)
+  const ib = sprites.geometry.userData.ib
+  sprites.geometry.setDrawRange(0, s.nSprite); sprites.visible = s.nSprite > 0
+  ib.clearUpdateRanges(); ib.addUpdateRange(0, s.nSprite * 10); ib.needsUpdate = true
+  stepPlanets(s); stepSun(s); stepTrails(s)
   composer.render(s.dt)
 }

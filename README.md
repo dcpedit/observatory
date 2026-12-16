@@ -44,9 +44,9 @@ The map is a universe. You zoom from one scale into the next, and everything you
 | Layer | What you see | What it is | Arranged as |
 | --- | --- | --- | --- |
 | 1. Universe | Galaxies | Every project | Projects in use at the centre, idle ones further out the longer they have gone unused |
-| 2. Galaxy | Stars | One project's sessions | A spiral: anything at work in the middle, then newest to oldest winding out |
+| 2. Galaxy | Stars | One project's sessions | Active sessions near the core, then newest to oldest along the arms |
 | 3. Solar system | Planets round a sun | One session's prompts | The newest prompt on the innermost orbit, each older one an orbit further out |
-| 4. Planet | Outposts on a planet, satellites round it | The agents and tool calls one prompt set off, what Claude said along the way, and its reply | An outpost for each call, along a route that winds round the globe from the first call to the newest. An agent is a launch pad on that route, and its own calls are a string of satellites in orbit above it |
+| 4. Planet | City lights and auroras | The agents and tool calls one prompt set off, what Claude said along the way, and its reply | A luminous path links calls in order. An agent's calls follow a ribbon of light above the surface |
 
 Each layer shows only its own labels. Where you are is in the breadcrumb at the top.
 
@@ -63,7 +63,8 @@ A strip under the header lists every session that is running or waiting on you, 
 | Scroll in | Go into what you have marked, or else what is nearest the middle of the view. Where the pointer is makes no difference. One scroll gesture opens one layer |
 | Scroll out, press Esc, or click the breadcrumb | Go back up |
 | Drag | Turn the view. On layer 4 this turns the planet, bringing the far side into sight |
-| Click an outpost or satellite (layer 4), on the map or in the log | Open its call: the full command or path and what it returned |
+| Replay (layer 4) | Watch recorded activity in order. Pause, drag the timeline, change speed from 0.5× to 4×, or choose Exit to restore the full prompt |
+| Click a light (layer 4), on the map or in the log | Open its call: the full command or path and what it returned |
 | Enter, or the button by the prompt line | Open the session in Claude: the star you have marked, or else the one you are in |
 | **New session +** (layer 2) | Start a session in that project |
 | **classic**, top right | Switch to the first map (dots and lines), which is still at `/classic` |
@@ -71,13 +72,16 @@ A strip under the header lists every session that is running or waiting on you, 
 ### Reading it
 
 - **Green** is running and pulses. **Amber** is waiting on you. Nothing idle pulses.
-- **Galaxies.** One with a session at work has a core that burns green (or amber) and beats, and wears a thin ring.
-- **Stars.** A session at work burns in its state's colour. The rest run from white-hot (the newest in its galaxy) to a dull orange ember (the oldest).
-- **Planets.** Size is how much work the prompt took. A prompt answered with no tools is a bare rock and reads `answered`. A few calls make a small world of sea, desert or ice; a lot make a gas giant with rings. A prompt with a failed call is scorched, with rivers of fire. Each agent the prompt sent out is a moon. A planet being worked on glows green.
-- **Outposts and satellites.** An outpost is a low six-sided colony: a glass dome, three small domes round it, a light at each corner. A satellite has blue solar panels. Colour is the kind of call: read, write, shell, agent, web, MCP, other. A white beacon hanging over the ground is something Claude said (a note between calls, or the reply that ends the turn). The only line from a satellite down to the ground is the tether to its agent's launch pad. Red is a failed call. A running call has its beacon lit and wears a ring.
-- The newest outpost is ringed and labelled `LATEST`, the first is labelled `FIRST`, and the route between outposts is drawn bolder than the line joining a string of satellites to its pad. Nothing on the ground moves: the globe turns a step with each new outpost so the newest faces you. Whatever is behind the planet has no label until you turn it into view.
-- A survey marker labelled `thinking…`, rings of light turning on the ground with sparks climbing over them, means the turn is under way and no call is running. It sits where the next outpost will stand. When the call arrives the outpost rises there and the light is drawn into it, and the next thought marks a new site.
-- Nothing is placed instantly. New galaxies, stars, planets, outposts and satellites grow in, and their neighbours shift to make room.
+- **Galaxies.** Each project path seeds a distinct spiral with two to four arms. The same arms, dust lanes and star fields appear in both views and persist across restarts. In the overview, active galaxies have a green or amber core and a thin matching ring. Inside the galaxy, the session stars show activity.
+- **Stars.** A session at work burns in its state's colour. The rest run from blue-white for the newest to orange for the oldest.
+- **Planets.** Each session and prompt ID pair seeds a world. Barren, terrestrial, desert, frozen, gas giant, volcanic, oceanic and exotic worlds have different terrain, palettes, atmospheres and weather. Terrain, tilt and rings stay consistent across restarts. Clouds drift and the planet grows as calls accumulate. Up to four moons represent agents. A working planet glows green.
+- **Failures.** A failed call leaves a small red fracture at its location. For an agent call, look directly below its light on the aurora. Replay reveals each fracture when the call fails. Volcanic worlds also have natural lava flows, even when every call succeeds.
+- **Labels.** Fixed-size captions along the sides of the map connect to objects with fine lines. Pause the pointer over an object to highlight its caption or reveal it. A quick pass skips the preview. Click a caption or its object to select it.
+- **Replay.** Open a planet and choose Replay beside the prompt. The map, log and branch counts follow the same timeline. Long gaps are compressed to fit up to 15 seconds at normal speed. Replay uses recorded events only. New calls on the same prompt return the view to live activity.
+- **City lights and auroras.** As the camera settles into orbit, the main thread lights up on the night side. Each cluster marks a call. The colour shows the kind of tool, white marks Claude’s notes and replies, red signals failure and a pulsing light with a ring means a call is running. Agent calls branch into luminous ribbons above the surface. Nested agents branch again.
+- The newest main-thread event is labelled `LATEST`. Hover over a light or a log row to see its caption, or click to open the call. Drag to bring the far side into view. The selected caption stays pinned while you preview another call. If the selected light turns out of sight, its line disappears until the light returns. Select another call to replace the pin or press Esc to clear it.
+- When Claude is thinking, sparks gather at the next site and flow into the new light when a call arrives.
+- New galaxies, stars, planets and lights grow into view.
 - Once you are inside a galaxy, the others are scenery: no labels, and nothing happens when you point at or click them.
 - The nebula, the far stars, each galaxy's dust and the motes you fly past are scenery. They carry no information.
 
@@ -94,7 +98,7 @@ map window ──POST /open, /new──▶ server ──claude:// link──▶ 
 - The mod (`hooks/`) finds sessions from the desktop app's records and pushes the list to the server every ten seconds, plus the name of each tool it calls.
 - The server (`companion/server.mjs`) is a small Node process with no dependencies. The mod starts it on demand, detached, and it exits by itself after 30 idle minutes.
 - When you zoom into a session, the server reads that session's transcript and follows it as it grows. That is how the map shows prompts and calls for any session, including ones without the mod loaded and work done before the map was opened.
-- The window is `companion/space.html` with two scripts beside it: `space/main.js` decides where everything is and what it means, and `space/scene.js` draws it with [three.js](https://threejs.org) (bloom, procedural planets, instanced models). The labels are a 2D canvas over the top and the panels are plain DOM.
+- The window is `companion/space.html` with modules beside it: `space/main.js` decides where everything is and what it means, and `space/scene.js` draws it with [three.js](https://threejs.org) (bloom, procedural planets, instanced aurora ribbons). The labels are a 2D canvas over the top and the panels are plain DOM.
 - three.js is copied into `companion/vendor/three` and served by the map's own server, so the window still loads nothing from the internet.
 
 A mod's pane can only draw the elements Claude Code provides, with no canvas, which is why the map is a separate window.
@@ -140,8 +144,11 @@ types/index.d.ts             the contract for what the mod keeps in state
 companion/server.mjs         the map's server
 companion/space.html         the map window
 companion/space/main.js      the map: layout, camera, labels, panels, live data
-companion/space/scene.js     the scenery: sky, galaxies, sun, planets, outposts, satellites
-companion/space/util.js      small math shared by the two
+companion/space/scene.js     the scenery: sky, galaxies, sun, planets, surface lights and auroras
+companion/space/replay.js    the playback clock for recorded events
+companion/space/galaxy.js    seeded spiral arms, session placement and project framing
+companion/space/world.js     seeded planet profiles, call positions and fractures
+companion/space/util.js      shared math
 companion/vendor/three/      three.js 0.187 (MIT), only the files the map imports
 companion/map.html           the classic map, served at /classic
 tests/pane.test.tsx          pane tests
