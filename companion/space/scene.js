@@ -30,7 +30,7 @@ export const PLANET_R = .5 // the world you are in orbit round, once you have go
 export const SUN_R = .16
 export let ratio = 1
 let renderer, composer, scene, camera, W = 1, H = 1
-const uPx = { value: 1 }, uTime = { value: 0 }, uRatio = { value: 1 }, uBlur = { value: 0 } // uBlur: how far out of focus the distance is (0 to 1)
+const uPx = { value: 1 }, uTime = { value: 0 }, uRatio = { value: 1 }
 const m4 = new THREE.Matrix4()
 const add = { blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }
 
@@ -200,17 +200,14 @@ function makeGalaxy(c) {
   const g = new THREE.BufferGeometry()
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('aCol', new THREE.BufferAttribute(col, 3)); g.setAttribute('aMisc', new THREE.BufferAttribute(misc, 2))
   const points = new THREE.Points(g, new THREE.ShaderMaterial({
-    ...add, uniforms: { uPx, uRatio, uBlur, uScale: { value: 1 }, uAlpha: { value: 1 }, uNear: { value: 1 }, uCap: { value: 28 } },
-    vertexShader: `attribute vec3 aCol; attribute vec2 aMisc; uniform float uPx, uRatio, uBlur, uScale, uAlpha, uNear, uCap; varying vec4 vCol;
+    ...add, uniforms: { uPx, uRatio, uScale: { value: 1 }, uAlpha: { value: 1 }, uNear: { value: 1 }, uCap: { value: 28 } },
+    vertexShader: `attribute vec3 aCol; attribute vec2 aMisc; uniform float uPx, uRatio, uScale, uAlpha, uNear, uCap; varying vec4 vCol;
       void main() {
         vec4 mv = modelViewMatrix * vec4(position, 1.); float z = max(-mv.z, .001);
         gl_Position = projectionMatrix * mv;
         float s = aMisc.x * uScale * uPx / z, a = uAlpha * smoothstep(uNear * .5, uNear * 2.2, z);
         if (s < 1.6) { a *= max(s / 1.6, .3); s = 1.6; }
         float cap = uCap * uRatio; if (s > cap) { a *= (cap / s) * (cap / s); s = cap; } // seen from inside, its dust is the stars around you
-        // out of focus: the further away, the wider and fainter each point is smeared
-        float wide = uBlur * pow(clamp((z - 4.) / 120., 0., 1.), .55) * 22. * uRatio;
-        a *= pow(s / (s + wide), 1.45); s += wide;
         gl_PointSize = s;
         vCol = vec4(aCol, a);
       }`,
@@ -235,7 +232,7 @@ function stepGalaxies(s) {
     const u = g.points.material.uniforms
     u.uScale.value = R
     // inside a galaxy its dust steps back so its stars can be read; deeper in, it is a backdrop
-    u.uAlpha.value = lerp(u.uAlpha.value, s.level === 0 ? 1 : mine ? (s.level === 1 ? .5 : .28) : .7, .08) * Math.min(1, c.grow * 2)
+    u.uAlpha.value = lerp(u.uAlpha.value, s.level === 0 ? 1 : mine ? (s.level === 1 ? .5 : .28) : .14, .08) * Math.min(1, c.grow * 2)
     u.uNear.value = s.level >= 2 && mine ? 14 : R * .08
     u.uCap.value = lerp(u.uCap.value, s.level >= 2 && mine ? 2.2 : 28, .08)
     // its core burns in the colour of what is going on inside it, and beats while something runs
@@ -244,7 +241,7 @@ function stepGalaxies(s) {
     if (live) g.hc = lin(c.waiting ? s.status.waiting : s.status.running)
     const beat = c.running ? .5 + .5 * Math.sin(s.time * 2.6 + c.seed) : .6, k = g.h * (.75 + .7 * beat), cu = g.core.material.uniforms
     cu.uColor.value.set(g.warm[0] + (g.hc ? g.hc[0] * k * 2.2 : 0), g.warm[1] + (g.hc ? g.hc[1] * k * 2.2 : 0), g.warm[2] + (g.hc ? g.hc[2] * k * 2.2 : 0))
-    cu.uGain.value = (s.level === 0 ? .2 : mine ? (s.level === 1 ? .08 : 0) : .16) * Math.min(1, c.grow * 2) * (1 + g.h * .5)
+    cu.uGain.value = (s.level === 0 ? .2 : mine ? (s.level === 1 ? .035 : 0) : .025) * Math.min(1, c.grow * 2) * (1 + g.h * (s.level === 0 ? .5 : mine ? .6 : 1.5)) // the galaxies you are not in are turned down; one with a session at work keeps more of its core
     cu.uSize.value = R * (.8 + g.h * (.5 + .22 * beat))
     g.core.position.copy(g.group.position)
   }
@@ -262,23 +259,21 @@ function spriteGeometry() {
 }
 function makeSprites() {
   sprites = new THREE.Points(spriteGeometry(), new THREE.ShaderMaterial({
-    ...add, uniforms: { uPx, uRatio, uBlur },
+    ...add, uniforms: { uPx, uRatio },
     // kinds: 1 star (core, halo, spikes) · 2 thought (soft) · 3 glow (softer) · 4 engine (a hot point)
-    vertexShader: `attribute vec4 aCol; attribute vec3 aMisc; uniform float uPx, uRatio, uBlur; varying vec4 vCol; varying float vKind, vSoft;
+    vertexShader: `attribute vec4 aCol; attribute vec3 aMisc; uniform float uPx, uRatio; varying vec4 vCol; varying float vKind;
       void main() {
         vec4 mv = viewMatrix * vec4(position, 1.); float z = max(-mv.z, .001);
         gl_Position = projectionMatrix * mv;
         float s = aMisc.x * uPx / z; if (aMisc.z < 1.5) s *= 2.25;
-        // a star far behind what you are looking at goes soft: wider, fainter, no spikes
-        float soft = aMisc.z < 1.5 ? uBlur * pow(clamp((z - 4.) / 120., 0., 1.), .55) : 0., wide = soft * 26. * uRatio, a = aCol.a * pow(s / (s + wide), 1.2);
-        gl_PointSize = clamp(s + wide, 1., 220.);
-        vCol = vec4(pow(aCol.rgb, vec3(2.2)), a); vKind = aMisc.z; vSoft = soft;
+        gl_PointSize = clamp(s, 1., 220.);
+        vCol = vec4(pow(aCol.rgb, vec3(2.2)), aCol.a); vKind = aMisc.z;
       }`,
-    fragmentShader: `varying vec4 vCol; varying float vKind, vSoft;
+    fragmentShader: `varying vec4 vCol; varying float vKind;
       void main() {
         vec2 q = gl_PointCoord - .5; float d = length(q) * 2.; if (d > 1.) discard;
         float m;
-        if (vKind < 1.5) m = mix(smoothstep(.24, .1, d) * 1.9 + pow(1. - d, 3.) * .5 + (exp(-abs(q.x) * 70.) + exp(-abs(q.y) * 70.)) * pow(1. - d, 2.) * .6, pow(1. - d, 1.6) * 1.2, clamp(vSoft * 2.5, 0., 1.));
+        if (vKind < 1.5) m = smoothstep(.24, .1, d) * 1.9 + pow(1. - d, 3.) * .5 + (exp(-abs(q.x) * 70.) + exp(-abs(q.y) * 70.)) * pow(1. - d, 2.) * .6;
         else if (vKind < 2.5) m = pow(1. - d, 1.8);
         else if (vKind < 3.5) m = pow(1. - d, 2.4) * .9;
         else m = smoothstep(.34, 0., d) * 2.6 + pow(1. - d, 2.) * .6;
@@ -340,16 +335,16 @@ function makeSun() {
 }
 const light = new THREE.Vector3(1, 0, 0) // from the world you are over, toward its sun
 function stepSun(s) {
-  const on = s.sun && s.sun.amt > .01
+  const on = !!(s.sun && s.sun.amt > .01) // a real false: three.js hides only what is exactly false, and draws a null
   sun.visible = corona.visible = on && s.deep < .98
   glare.visible = on && s.deep > .02
   if (!on) return
   const c = lin(s.sun.color), p = s.sun.pos, shrink = 1 - s.deep, beat = s.sun.live ? Math.sin(s.time * 2.4) * .05 : 0
   sun.position.set(p[0], p[1], p[2]); sun.scale.setScalar(Math.max(1e-4, SUN_R * s.sun.amt * shrink))
-  sun.material.uniforms.uColor.value.set(c[0], c[1], c[2]); sun.material.uniforms.uGain.value = 1.5 + beat * 4
+  sun.material.uniforms.uColor.value.set(c[0], c[1], c[2]); sun.material.uniforms.uGain.value = 1.2 + beat * 3
   corona.position.copy(sun.position)
   const cu = corona.material.uniforms
-  cu.uColor.value.set(c[0], c[1], c[2]); cu.uGain.value = 1.05 * s.sun.amt * shrink; cu.uSize.value = SUN_R * (9 + beat * 14) * s.sun.amt * Math.max(.05, shrink)
+  cu.uColor.value.set(c[0], c[1], c[2]); cu.uGain.value = .55 * s.sun.amt * shrink; cu.uSize.value = SUN_R * (5.5 + beat * 8) * s.sun.amt * Math.max(.05, shrink)
   if (s.focusP) {
     // over a world, its sun is a glare on the horizon
     const f = s.focusP.pos, gu = glare.material.uniforms
@@ -447,7 +442,7 @@ function stepPlanets(s) {
     // the world you have gone down to swells until it fills the view beneath the fleet
     const mine = p === s.focusP
     o.deep = lerp(o.deep, mine ? s.deep : 0, mine ? 1 : .15)
-    const g = swell(p.grow) * Math.min(1, p.grow * 2), R = lerp(p.rad * g * (p === s.hover ? 1.18 : 1), PLANET_R, o.deep), dim = mine ? 1 : p.alpha
+    const g = swell(p.grow) * Math.min(1, p.grow * 2), R = lerp(p.rad * g, PLANET_R, o.deep), dim = mine ? 1 : p.alpha
     o.mesh.visible = g > .01 && dim > .02
     o.mesh.position.set(p.pos[0], p.pos[1], p.pos[2]); o.mesh.scale.setScalar(Math.max(1e-5, R))
     const lx = star[0] - p.pos[0], ly = star[1] - p.pos[1] + .25 * o.deep * Math.hypot(star[0] - p.pos[0], star[2] - p.pos[2]), lz = star[2] - p.pos[2], ll = Math.hypot(lx, ly, lz) || 1
@@ -571,7 +566,7 @@ function stepShips(s) {
 // ───────────────────────── one frame
 // s: { time, dt, eye, dist, pxScale, level, deep, clusters, focusC, focusP, prompts, chain, sun, hover, status, nSprite, nLine }
 export function render(s) {
-  uTime.value = s.time; uPx.value = s.pxScale; uBlur.value = s.blur // inside a solar system, what you are looking at is in focus and the galaxies behind it are not
+  uTime.value = s.time; uPx.value = s.pxScale
   stepDust(s.eye, s.dist); stepGalaxies(s)
   for (const [obj, n, stride] of [[sprites, s.nSprite, 10], [lines, s.nLine, 7]]) {
     const ib = obj.geometry.userData.ib

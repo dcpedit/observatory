@@ -56,14 +56,15 @@ A strip under the header lists every session that is running or waiting on you, 
 
 | Do this | To |
 | --- | --- |
-| Click a galaxy, star, planet or label | Go into it |
+| Hover a galaxy, star, planet or label | Four corners mark what a click would pick |
+| Click it | Mark it: a gunsight ring locks on, and its name stays up. Click empty space or press Esc to let go |
+| Double-click it | Go into it |
 | Click a session in the **ACTIVE** strip | Fly to its newest prompt, from anywhere |
-| Scroll in over something | Go into it. One scroll gesture opens one layer |
+| Scroll in | Go into what you have marked, or else what is nearest the middle of the view. Where the pointer is makes no difference. One scroll gesture opens one layer |
 | Scroll out, press Esc, or click the breadcrumb | Go back up |
 | Drag | Turn the view. On layer 4 this turns the planet, bringing the far side into sight |
 | Click an outpost or satellite (layer 4), on the map or in the log | Open its call: the full command or path and what it returned |
-| Enter, or the button by the prompt line | Open the session in Claude |
-| Double-click a star | Open that session in Claude |
+| Enter, or the button by the prompt line | Open the session in Claude: the star you have marked, or else the one you are in |
 | **New session +** (layer 2) | Start a session in that project |
 | **classic**, top right | Switch to the first map (dots and lines), which is still at `/classic` |
 
@@ -73,11 +74,11 @@ A strip under the header lists every session that is running or waiting on you, 
 - **Galaxies.** One with a session at work has a core that burns green (or amber) and beats, and wears a thin ring.
 - **Stars.** A session at work burns in its state's colour. The rest run from white-hot (the newest in its galaxy) to a dull orange ember (the oldest).
 - **Planets.** Size is how much work the prompt took. A prompt answered with no tools is a bare rock and reads `answered`. A few calls make a small world of sea, desert or ice; a lot make a gas giant with rings. A prompt with a failed call is scorched, with rivers of fire. Each agent the prompt sent out is a moon. A planet being worked on glows green.
-- **Outposts and satellites.** An outpost is a low six-sided colony: a glass dome, three small domes round it, a light at each corner. A satellite has blue solar panels. Colour is the kind of call: read, write, shell, agent, web, MCP, other. A white beacon hanging over the ground is something Claude said (a note between calls, or the reply that ends the turn), with a beam down to the surface. Red is a failed call. A running call has its beacon lit and wears a ring.
+- **Outposts and satellites.** An outpost is a low six-sided colony: a glass dome, three small domes round it, a light at each corner. A satellite has blue solar panels. Colour is the kind of call: read, write, shell, agent, web, MCP, other. A white beacon hanging over the ground is something Claude said (a note between calls, or the reply that ends the turn). The only line from a satellite down to the ground is the tether to its agent's launch pad. Red is a failed call. A running call has its beacon lit and wears a ring.
 - The newest outpost is ringed and labelled `LATEST`, the first is labelled `FIRST`, and the route between outposts is drawn bolder than the line joining a string of satellites to its pad. Nothing on the ground moves: the globe turns a step with each new outpost so the newest faces you. Whatever is behind the planet has no label until you turn it into view.
 - A survey marker labelled `thinking…`, rings of light turning on the ground with sparks climbing over them, means the turn is under way and no call is running. It sits where the next outpost will stand. When the call arrives the outpost rises there and the light is drawn into it, and the next thought marks a new site.
 - Nothing is placed instantly. New galaxies, stars, planets, outposts and satellites grow in, and their neighbours shift to make room.
-- Inside a solar system and down at a planet, the galaxies behind are out of focus, the further the softer.
+- Once you are inside a galaxy, the others are scenery: no labels, and nothing happens when you point at or click them.
 - The nebula, the far stars, each galaxy's dust and the motes you fly past are scenery. They carry no information.
 
 The panels under the map follow the layer: tool-call activity and a list of projects or sessions on layers 1 and 2, a live call log and the list of prompts or agents on layers 3 and 4.

@@ -42,7 +42,7 @@ const MAX_PROJECTS = 60, MAX_SESSIONS = 60
 let clusters = [], sessions = [], byId = new Map()
 let level = 0, focusC = null, focusS = null, focusP = null
 let tasks = new Map(), prompts = [], chain = [], selected = null, watchState = 'idle'
-let hover = null
+let hover = null, focus = null // what the pointer is over; what a click has marked
 const rings = [] // { node, at, color }: something just happened here
 
 // ───────────────────────── bodies: how anything arrives on the map
@@ -101,6 +101,7 @@ function layout(projects) {
   return cs
 }
 
+const HUB = 6 // steps of the spiral left empty at the middle, so the newest sessions stand clear of the galaxy's core
 function build(projects) {
   const before = byId, first = !before.size
   clusters = layout(projects); sessions = []; byId = new Map()
@@ -108,14 +109,14 @@ function build(projects) {
     // Sessions wind out from the middle of their project, newest first: anything at work, then the
     // most recent, then older and older along the spiral, each smaller and fainter than the last.
     const order = c.sessions.slice().sort((a, b) => (b.status !== 'done') - (a.status !== 'done') || (a.status !== 'done' ? (a.appId < b.appId ? -1 : 1) : b.ranAt - a.ranAt)) // those at work keep a fixed order among themselves: two busy sessions do not trade places with every update
-    const R = c.radius, n = order.length, step = Math.min(9, .62 * R / Math.sqrt(.91 * Math.max(1, n)))
-    c.spread = spiral(Math.max(1, n - 1), step, step / 2.2)[3] + step // how far out the oldest session lies
+    const R = c.radius, n = order.length, step = Math.min(9, .62 * R / Math.sqrt(.91 * (n + HUB)))
+    c.spread = spiral(Math.max(1, n - 1) + HUB, step, step / 2.2)[3] + step // how far out the oldest session lies
     c.gR = Math.max(11, c.spread * 1.25) // the galaxy's dust reaches a little past its outermost star
     const fresh = []
     order.forEach((s, k) => {
       const old = before.get(s.appId)
       const node = old && old.rel ? old : body({ type: 'session', id: s.appId, phase: (hash(s.appId) % 628) / 100 })
-      const [x, z, th, rad] = spiral(k, step, step / 2.2, c.turn)
+      const [x, z, th, rad] = spiral(k + HUB, step, step / 2.2, c.turn)
       node.session = s; node.cluster = c; node.rank = k; node.age = n > 1 ? k / (n - 1) : 0
       node.home = [x, Math.sin(th * 1.3) * step * .12, z]
       if (!old) { if (first) node.wait = c.wait + k * .012; else fresh.push(node) }
@@ -143,7 +144,7 @@ function drift(dt) {
 // before it is one orbit further out, so the order they were asked in reads from the star outward.
 // A new prompt forms at the star and is drawn out to the first orbit, and every planet before it
 // moves out one. Where a planet is on its orbit is its own; it creeps along it, the inner ones faster.
-const P_STEP = .17, P_FIRST = .42
+const P_STEP = .17, P_FIRST = .68 // the first orbit stands clear of the star's corona
 const orbitOf = k => P_FIRST + k * P_STEP
 function layoutPrompts() {
   const n = prompts.length
@@ -247,7 +248,7 @@ function overviewDist() {
   return Math.max(150, Math.max(0, ...frame.map(c => len(c.home) + c.radius)) * 2.25)
 }
 const projectDist = c => c.spread * 2.7 + 10 // close enough that the whole spiral of sessions fills the view
-const SESSION_DIST = 3.5 // the star and its nearest half dozen orbits
+const SESSION_DIST = 3.9 // the star and its nearest half dozen orbits
 // what the camera is held to: it follows this as it moves, plus where zooming has leaned it
 const anchor = () => (level === 0 ? [0, 0, 0] : level === 1 ? focusC.center : level === 2 ? focusS.pos : focusP.pos)
 
@@ -263,7 +264,7 @@ function go(lv, ref) {
   // the universe is seen from the side; a galaxy and a solar system lie flat, so they are looked down
   // on; over a planet the view is lower, with the fleet above the curve of the world
   if (lv !== level) cam.tPitch = [.22, .95, .72, .34][lv]
-  level = lv; hover = null; selected = null; cam.off = [0, 0, 0]
+  level = lv; hover = null; focus = null; selected = null; cam.off = [0, 0, 0]
   if (lv === 0) { focusC = focusS = focusP = null; cam.tDist = overviewDist() }
   else if (lv === 1) { focusC = ref; focusS = focusP = null; cam.tDist = projectDist(ref) }
   else if (lv === 2) { focusS = ref; focusC = ref.cluster; focusP = null; chain = []; cam.tDist = SESSION_DIST }
@@ -297,67 +298,93 @@ stage.addEventListener('pointermove', e => {
   cam.tYaw -= dx * .006; cam.tPitch = Math.max(-1.2, Math.min(1.2, cam.tPitch + dy * .005))
 })
 stage.addEventListener('pointerleave', () => { mouse = null })
-function act(hit) {
+// A click marks a thing and a double-click goes into it. A call has nothing beneath it: marking it
+// opens its output in the log, and that is all there is to do with it.
+function mark(hit) {
+  const call = hit && hit.type === 'task' ? hit.id : null
+  focus = hit
+  if (call !== selected) { selected = call; panels() }
+}
+function enter(hit) {
   if (hit.type === 'cluster') go(1, hit)
   else if (hit.type === 'session') go(2, hit)
   else if (hit.type === 'prompt') go(3, hit)
-  else { selected = selected === hit.id ? null : hit.id; panels() }
+  else mark(hit)
 }
-stage.addEventListener('pointerup', e => {
-  stage.classList.remove('drag'); drag = null
-  if (moved > 5) return
-  const hit = pick(e.offsetX, e.offsetY)
-  if (hit) act(hit)
+stage.addEventListener('pointerup', () => { stage.classList.remove('drag'); drag = null })
+stage.addEventListener('click', e => {
+  if (moved > 5 || e.detail > 1) return // a drag is not a click, and the second click of a double-click belongs to that
+  mark(pick(e.offsetX, e.offsetY))
 })
-stage.addEventListener('dblclick', e => { const hit = pick(e.offsetX, e.offsetY); if (hit && hit.type === 'session') openSession(hit) })
+stage.addEventListener('dblclick', e => { const hit = pick(e.offsetX, e.offsetY); if (hit) enter(hit) })
 // Zooming is how you change layer: far enough in and the next one opens, far enough out and it closes.
 // Zooming in leans the view toward what is under the pointer, so that is what opens.
 // One scroll gesture opens (or closes) one layer. A trackpad keeps sending scroll long after the
 // fingers lift; once a gesture has changed layer, the rest of it is dropped, or it would carry the
-// view straight on through the layer it has just framed. A pause in the scrolling ends the gesture.
-let wheelAt = 0, wheelSpent = false
+// view straight on through the layer it has just framed. That tail only ever dies away, in the same
+// direction. So a pause ends it, and so does anything a tail cannot do: scrolling the other way, or
+// scrolling harder than the event before. Failing all of those it is over within the second, so a
+// hand that simply keeps scrolling is never left waiting.
+// What a click has marked is what zooming in heads for; with nothing marked, it is what the pointer is nearest.
+let wheelAt = 0, wheelSpent = 0, wheelDir = 0, wheelWas = 0
+const MAC = /Mac|iPhone|iPad/.test(navigator.platform)
 stage.addEventListener('wheel', e => {
   e.preventDefault()
-  const t = performance.now(), gap = t - wheelAt, was = level
+  // On a Mac the page follows your fingers, so pushing them away from you (a positive delta) is what
+  // goes in. A pinch arrives as a wheel with ctrl held, and already has the right sign.
+  const dy = MAC && !e.ctrlKey ? -e.deltaY : e.deltaY
+  const t = performance.now(), gap = t - wheelAt, was = level, size = Math.abs(dy), inward = dy < 0
   wheelAt = t
-  if (wheelSpent) { if (gap < 220) return; wheelSpent = false }
-  const inward = e.deltaY < 0
+  if (wheelSpent) {
+    const tail = gap < 180 && inward === wheelDir && size <= wheelWas * 1.25 + 1 && t - wheelSpent < 900
+    wheelWas = size
+    if (tail) return
+    wheelSpent = 0
+  }
   // the last layer has nothing beneath it: zooming in stops while its calls still fill the view
-  const floor = level === 3 ? PLANET_R * 1.9 : .15
-  cam.tDist = Math.max(floor, Math.min(1600, cam.tDist * Math.exp(e.deltaY * .0015)))
-  const at = mouse || [W / 2, H / 2], base = anchor()
+  // Nor does any layer let the view run far past the point where the next one opens or this one closes:
+  // with nothing there to open, the way back would be a long scroll that looks like nothing happening.
+  const floor = level === 3 ? PLANET_R * 1.9 : level === 2 ? 1.7 : level === 1 ? projectDist(focusC) * .35 : 30
+  const roof = level === 0 ? overviewDist() * 1.6 : level === 1 ? focusC.radius * 4.6 + 90 : level === 2 ? 20 : ORBIT_DIST * 2
+  cam.tDist = Math.max(floor, Math.min(roof, cam.tDist * Math.exp(dy * .0015)))
+  // where the pointer is plays no part: the view goes in on what is marked, or else on the middle of the
+  // screen, and what opens is whatever lies nearest the middle
+  const at = [W / 2, H / 2], base = anchor()
   const lean = to => { for (let i = 0; i < 3; i++) cam.off[i] = lerp(cam.off[i], to[i] - base[i], .22) }
   if (!inward) for (let i = 0; i < 3; i++) cam.off[i] *= .8
   if (level === 0) {
-    const c = nearest(clusters.filter(c => c.scr), at)
+    const c = aim('cluster') || nearest(clusters.filter(c => c.scr), at)
     if (inward && c) { lean(c.center); if (cam.tDist < c.radius * 4 + 40) go(1, c) }
   } else if (level === 1) {
-    const n = nearest(focusC.nodes.filter(n => n.scr), at)
+    const n = aim('session') || nearest(focusC.nodes.filter(n => n.scr), at)
     if (inward && n) { lean(n.pos); if (cam.tDist < projectDist(focusC) * .45) go(2, n) }
     else if (!inward && cam.tDist > focusC.radius * 4.6 + 60) go(0)
   } else if (level === 2) {
-    const p = nearest(prompts.filter(p => p.scr), at)
+    const p = aim('prompt') || nearest(prompts.filter(p => p.scr), at)
     if (inward && p) { lean(p.pos); if (cam.tDist < 2.2) go(3, p) }
     else if (!inward && cam.tDist > 16) go(1, focusC)
   } else if (!inward && cam.tDist > ORBIT_DIST * 1.7) go(2, focusS)
-  if (level !== was) wheelSpent = true
+  if (level !== was) { wheelSpent = t; wheelDir = inward; wheelWas = size }
 }, { passive: false })
 addEventListener('keydown', e => {
-  if (e.key === 'Escape') { if (selected) { selected = null; panels() } else up() }
-  else if (e.key === 'Enter' && focusS) openSession(focusS)
+  if (e.key === 'Escape') { if (focus || selected) mark(null); else up() }
+  else if (e.key === 'Enter') { const n = focus && focus.type === 'session' ? focus : focusS; if (n) openSession(n) }
 })
+const aim = type => (focus && focus.type === type ? focus : null)
 const nearest = (list, at) => { let best = null, bd = 1e9; for (const o of list) { const d = Math.hypot(o.scr[0] - at[0], o.scr[1] - at[1]); if (d < bd) { bd = d; best = o } } return best }
 
 let labelRects = [] // { x, y, w, h, hit } from the last frame
 function pick(x, y) {
-  for (const r of labelRects) if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) return r.hit
+  for (let i = labelRects.length - 1; i >= 0; i--) { const r = labelRects[i]; if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) return r.hit } // the label on top wins
   const near = (list, reach) => { let best = null, bd = 1e9; for (const n of list) { if (!n.scr) continue; const d = Math.hypot(n.scr[0] - x, n.scr[1] - y); if (d < Math.max(reach, (n.px || 0) + 4) && d < bd) { bd = d; best = n } } return best }
   if (level === 3) { const t = near(chain, 12); if (t) return t }
   if (level >= 2) { const p = near(prompts.filter(p => p !== focusP), 12); if (p) return p }
   if (level >= 1) { const n = near(focusC.nodes.filter(n => n !== focusS), 13); if (n) return n }
-  // a project is hit anywhere inside its cluster
+  // a project is hit anywhere inside its cluster, but only from the view of them all: once you are
+  // inside one, the galaxies beyond it are scenery
+  if (level > 0) return null
   let best = null, bd = 1e9
-  for (const c of clusters) { if (!c.scr || c === focusC) continue; const d = Math.hypot(c.scr[0] - x, c.scr[1] - y); if (d < c.scrR && d < bd) { bd = d; best = c } }
+  for (const c of clusters) { if (!c.scr) continue; const d = Math.hypot(c.scr[0] - x, c.scr[1] - y); if (d < c.scrR && d < bd) { bd = d; best = c } }
   return best
 }
 function openSession(n) { api('/open', { appId: n.id }); rings.push({ node: n, at: performance.now(), color: STATUS.running }) }
@@ -372,7 +399,7 @@ function resize() {
 }
 new ResizeObserver(resize).observe(stage)
 
-let VP = null, last = performance.now(), awake = performance.now(), skip = false, deep = 0, blur = 0, sunAmt = 0, sunOf = null
+let VP = null, last = performance.now(), awake = performance.now(), skip = false, deep = 0, sunAmt = 0, sunOf = null
 // something happened (a hand on the map, news from a session): draw at full rate for a while
 const wake = () => { awake = performance.now() }
 for (const ev of ['pointerdown', 'pointermove', 'wheel', 'keydown']) addEventListener(ev, wake, { passive: true })
@@ -398,7 +425,6 @@ function frame(now) {
   if (!drag && level === 0) cam.tYaw += dt * .02 // only the overview drifts: inside a project the labels hold still
   const time = now / 1000, ease = 1 - Math.exp(-dt * 7)
   deep = lerp(deep, level === 3 ? 1 : 0, 1 - Math.exp(-dt * 2.4))
-  blur = lerp(blur, level >= 2 ? 1 : 0, 1 - Math.exp(-dt * 2.4)) // inside a solar system, the galaxies beyond it are out of focus
   if (focusS !== sunOf) { sunOf = focusS; sunAmt = 0 }
   sunAmt = lerp(sunAmt, level >= 2 ? 1 : 0, 1 - Math.exp(-dt * 3))
 
@@ -450,14 +476,16 @@ function frame(now) {
   for (const n of sessions) {
     const s = n.session, live = s.status !== 'done', mine = n.cluster === focusC, fade = Math.pow(n.age, .6)
     let px, a
-    if (level === 0) { px = live ? 5.5 : lerp(3.4, 2.4, fade); a = live ? .75 : lerp(.34, .16, fade) } // from out here the galaxy is the thing to see; its stars are quiet
-    else if (level === 1) { px = mine ? (live ? 13 : lerp(11, 5, fade)) : 3; a = mine ? (live ? 1 : lerp(1, .42, fade)) : .3 }
-    else { px = n === focusS ? 0 : mine ? 3.6 : 2.4; a = n === focusS ? 0 : mine ? (level === 2 ? .4 : .2) : .12 }
-    if (n === hover) px += 2.5
+    if (level === 0) { px = 0; a = 0 } // from out here a galaxy is only itself; its stars come out when you go into it
+    else if (!mine) { px = 0; a = 0 } // only the galaxy you are in shows its stars
+    else if (level === 1) { px = live ? 13 : lerp(11, 5, fade); a = live ? 1 : lerp(1, .42, fade) }
+    else { px = n === focusS ? 0 : 3.6; a = n === focusS ? 0 : level === 2 ? .4 : .2 }
     n.px = lerp(n.px, px, ease); n.alpha = lerp(n.alpha, a, ease)
     // only a session that is working breathes; one waiting on you or idle holds still
     const beat = s.status === 'running' ? (.5 + .5 * Math.sin(time * 4 + n.phase)) * .25 : 0
-    put(n.pos, starColor(n), n.alpha * Math.min(1, n.grow * 2), world(n.px * swell(n.grow) * (1 + beat)), n.phase || 0)
+    // a star that is not showing (hidden on this layer, or not yet grown) is not drawn at all
+    const size = world(n.px * swell(n.grow) * (1 + beat)), shown = n.alpha * Math.min(1, n.grow * 2)
+    if (size > 1e-6 && shown > .004) put(n.pos, starColor(n), shown, size, n.phase || 0)
     n.scr = n.grow > .02 ? project(n.pos) : null
   }
   // planets: scene.js draws the worlds; here, how big each is, how plainly it shows, where it is on screen
@@ -466,7 +494,7 @@ function frame(now) {
     p.rad = lerp(p.rad ?? k.radius, k.radius, ease)
     p.alpha = lerp(p.alpha, level === 3 ? (p === focusP ? 1 : 0) : .5 + .5 * Math.exp(-p.k / 10), ease)
     p.scr = p.grow > .02 ? project(p.pos) : null
-    p.px = p.scr ? Math.max(3.5, p.rad * swell(p.grow) * (p === hover ? 1.18 : 1) * cssPx / p.scr[2]) : 0
+    p.px = p.scr ? Math.max(3.5, p.rad * swell(p.grow) * cssPx / p.scr[2]) : 0
     // a world whose prompt is being worked on glows, and the glow breathes
     if (live && level === 2) put(p.pos, STATUS.running, .55 * Math.min(1, p.grow * 2), p.rad * swell(p.grow) * (6.5 + Math.sin(time * 4) * .9), 0, 3)
   }
@@ -482,7 +510,6 @@ function frame(now) {
     const c = st === 'error' ? STATUS.error : st === 'stopped' ? STATUS.stopped : CAT[t.cat]
     // the newest outpost is the largest and the route tapers back from it; a launch pad (an agent) is larger than its satellites
     let L = t.up ? (t.kind === 'agent' ? .82 : .56) : Math.max(t.kind === 'agent' ? 1 : 0, .7 + .22 * Math.exp(-t.k / 12)) + (t.k === 0 ? .08 : 0)
-    if (t.id === selected || t === hover) L *= 1.25
     t.len = lerp(t.len ?? S_STEP * .6 * L, S_STEP * .6 * L, ease); t.col = c
     const beat = run ? .5 + .5 * Math.sin(time * 5 + t.phase) : 0, g = Math.min(1, t.grow * 2) * deep
     t.lit = run ? .5 + beat : 0
@@ -493,8 +520,6 @@ function frame(now) {
     if (run) { const out = norm(sub(t.pos, focusP.pos)), h = t.len * (t.model === 'post' ? .5 : .3); put([t.pos[0] + out[0] * h, t.pos[1] + out[1] * h, t.pos[2] + out[2] * h], [.7, .9, 1], .5 * g, t.len * (.34 + beat * .16), t.phase, 4) }
     // the route is a pale line from outpost to outpost; a string of satellites is joined by a finer one, in its own colour, down to its pad
     if (t.prev) link(t.prev.pos, t.pos, t.grow, t.up ? c : [.86, .9, 1], (t.up ? (run ? .8 : .42) : .5 * far) * Math.min(1, t.prev.grow) * deep)
-    // what Claude said is beamed down to the world below
-    if (t.cat === 'reply') { const h = PLANET_R / (len(t.rel) || 1); link(t.pos, [focusP.pos[0] + t.rel[0] * h, focusP.pos[1] + t.rel[1] * h, focusP.pos[2] + t.rel[2] * h], t.grow, CAT.reply, .3 * g) }
   }
 
   // Thinking: the turn is under way and no call is running, so Claude is working out what to do next.
@@ -537,7 +562,7 @@ function frame(now) {
   }
 
   scene.render({
-    time, dt, eye, dist: cam.dist, pxScale, level, deep, blur, clusters, focusC, focusP, prompts, chain, hover, status: STATUS, nSprite: o / 10, nLine: lo / 7,
+    time, dt, eye, dist: cam.dist, pxScale, level, deep, clusters, focusC, focusP, prompts, chain, hover, status: STATUS, nSprite: o / 10, nLine: lo / 7,
     sun: level >= 2 && focusS ? { pos: focusS.pos, color: starColor(focusS), amt: sunAmt, live: focusS.session.status === 'running' } : null,
   })
 
@@ -560,7 +585,7 @@ const lerp3 = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2],
 
 // ───────────────────────── labels: only what belongs to the layer you are on
 const F = (px, w = 600) => `${w} ${px}px ui-monospace, "SF Mono", Menlo, monospace`
-let placed = [], sticky = new Set(), nextSticky = new Set()
+let placed = [], sticky = new Set(), nextSticky = new Set(), named = new Set()
 const keyOf = h => h.id || h.project.path
 const stuck = h => (sticky.has(keyOf(h)) ? 0 : 1) // sorts labels already on screen first, so they do not trade places
 const clipText = (t, n) => (t.length > n ? t.slice(0, n - 1) + '…' : t)
@@ -582,7 +607,7 @@ function label(parts, x, y, o = {}) {
   parts.forEach((p, i) => { ctx.fillStyle = p.color || '#e6efff'; ctx.fillText(p.text, tx, y + .5); tx += widths[i] })
   ctx.globalAlpha = 1
   placed.push(r)
-  if (o.hit) { labelRects.push({ ...r, hit: o.hit }); nextSticky.add(keyOf(o.hit)) }
+  if (o.hit) { labelRects.push({ ...r, hit: o.hit }); named.add(o.hit); if (!o.over) nextSticky.add(keyOf(o.hit)) }
   return true
 }
 // beside its dot: to the right, or to the left when that spot is taken. A label fades in with its dot.
@@ -615,12 +640,17 @@ function fitOpened(r) {
 const did = p => (p.calls || p.agents ? `${plural(p.calls || 0, 'call')}${p.agents ? ` · ${plural(p.agents, 'agent')}` : ''}` : promptLive(p) ? 'thinking' : 'answered')
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
 
-function projectLabel(c, alpha) {
+// What the pointer is on, and what is marked, are always named. Those names are drawn last, over the
+// rest, and take no part in the layout: pointing at one thing never moves or hides another's label.
+const OVER = { force: true, over: true, bg: 'rgba(6,16,42,.94)' }
+const lit = o => o === hover || o === focus
+const wanted = type => [focus, hover].filter((o, i, a) => o && o.type === type && o.scr && !named.has(o) && a.indexOf(o) === i)
+function projectLabel(c, alpha, over) {
   if (!c.scr || c.grow < .5 || c.scr[0] < -60 || c.scr[0] > W + 60 || c.scr[1] < -20 || c.scr[1] > H + 20) return
   const parts = [{ text: c.project.name }, { text: `  ${c.project.sessions.length}`, color: '#6b82b0' }]
   if (c.running) parts.push({ text: `  ● ${c.running}`, color: STATUS_CSS.running })
   if (c.waiting) parts.push({ text: `  ◆ ${c.waiting}`, color: STATUS_CSS.waiting })
-  label(parts, c.scr[0], c.scr[1] + Math.min(80, c.scrR * .75) + 12, { center: true, alpha: (c === hover ? 1 : alpha) * Math.min(1, (c.grow - .5) * 2), border: `rgba(${css(c.waiting ? STATUS.waiting : c.running ? STATUS.running : c.tint)},${c === hover || c.running || c.waiting ? .9 : .45})`, hit: c, force: c === hover })
+  label(parts, c.scr[0], c.scr[1] + Math.min(80, c.scrR * .75) + 12, { center: true, alpha: (lit(c) ? 1 : alpha) * Math.min(1, (c.grow - .5) * 2), border: `rgba(${css(c.waiting ? STATUS.waiting : c.running ? STATUS.running : c.tint)},${lit(c) || c.running || c.waiting ? .9 : .45})`, hit: c, ...over })
 }
 // A ring that says something is so (running, failed, selected) eases in when that becomes true and
 // eases out when it stops being true: it closes in to its place, and widens as it fades away.
@@ -630,11 +660,48 @@ function halo(n, key, on, color, base, w = 1, strength = .9) {
   if (h < .02 || !n.scr) return
   ringAt(n.scr, base + (1 - h) * (on ? 8 : 14), n[key + 'c'] || color, strength * h * Math.min(1, n.grow ?? 1), w)
 }
+// Reticles. What a click has marked wears a gunsight: a broken ring with a tick through each gap that
+// stops well short of the middle, and two finer broken rings turning round it, one each way. It
+// closes in from wide when it locks on, and opens out as it lets go. What the pointer is merely over
+// gets four plain corners.
+const marks = new Map() // thing → { f: how locked, h: how hovered, at: when it locked, on }
+const arcs = (x, y, r, n, span, turn) => { for (let i = 0; i < n; i++) { const a = turn + i * 6.2832 / n; ctx.beginPath(); ctx.arc(x, y, r, a - span / 2, a + span / 2); ctx.stroke() } }
+function reticles(now) {
+  const lock = focus || (level === 3 && tasks.get(selected)) || null
+  for (const o of [lock, hover]) if (o && !marks.has(o)) marks.set(o, { f: 0, h: 0, at: now, on: false })
+  ctx.lineCap = 'butt'
+  for (const [o, m] of marks) {
+    const f = o === lock, h = o === hover && !f
+    if (f && !m.on) m.at = now
+    m.on = f
+    m.f = lerp(m.f, f ? 1 : 0, 1 - Math.exp(-frameDt * (f ? 12 : 6))); m.h = lerp(m.h, h ? 1 : 0, 1 - Math.exp(-frameDt * (h ? 16 : 8)))
+    if (!f && !h && m.f < .02 && m.h < .02) { marks.delete(o); continue }
+    if (!o.scr) continue
+    const [x, y] = o.scr, R = o.type === 'cluster' ? Math.max(22, o.scrR * .95) : Math.max(11, (o.px || 0) + 7)
+    if (m.h > .02) { ctx.strokeStyle = `rgba(200,220,255,${.75 * m.h})`; ctx.lineWidth = 1.2; arcs(x, y, R + (1 - m.h) * 5, 4, .5, .7854) }
+    if (m.f < .02) continue
+    const t = (now - m.at) / 1000, u = Math.min(1, t / .42), back = 1 + 2.7 * (u - 1) ** 3 + 1.7 * (u - 1) ** 2 // closes in a little too far, then settles
+    const open = f ? (1 - back) * 30 : (1 - m.f) * 16, r = R + 3 + open, a = m.f, swing = f ? (1 - u) ** 2 * 1.6 : 0
+    ctx.strokeStyle = `rgba(150,225,255,${.95 * a})`; ctx.lineWidth = 1.6
+    arcs(x, y, r, 4, 1.12, .7854 + swing)
+    // the ticks slide in through the gaps
+    const reach = Math.min(7, r * .3), out = f ? (1 - u) ** 2 * 22 : (1 - m.f) * 10
+    ctx.beginPath()
+    for (let i = 0; i < 4; i++) { const cx = Math.cos(i * 1.5708 + swing), cy = Math.sin(i * 1.5708 + swing); ctx.moveTo(x + cx * (r - reach + out), y + cy * (r - reach + out)); ctx.lineTo(x + cx * (r + 8 + out), y + cy * (r + 8 + out)) }
+    ctx.stroke()
+    ctx.strokeStyle = `rgba(150,225,255,${.5 * a})`; ctx.lineWidth = 1
+    arcs(x, y, r + 5.5, 3, .8, now * .00045 - swing * 2)
+    ctx.strokeStyle = `rgba(150,225,255,${.32 * a})`
+    arcs(x, y, r + 10, 2, .34, -now * .0007); arcs(x, y, r + 10, 2, .06, -now * .0007 + .3)
+    // a flash runs outward as it locks
+    if (f && t < .7) { const q = t / .7; ctx.strokeStyle = `rgba(190,240,255,${.6 * (1 - q) ** 2})`; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(x, y, R + 3 + q * 36, 0, 6.2832); ctx.stroke() }
+  }
+}
 function ringAt(scr, r, color, a, w = 1) { ctx.strokeStyle = `rgba(${css(color)},${a})`; ctx.lineWidth = w; ctx.beginPath(); ctx.arc(scr[0], scr[1], Math.max(0, r), 0, 6.2832); ctx.stroke() }
 
 function drawHud(now) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H)
-  placed = []; labelRects = []; sticky = nextSticky; nextSticky = new Set()
+  placed = []; labelRects = []; sticky = nextSticky; nextSticky = new Set(); named = new Set()
 
   // a ring where a session just made a call
   for (let i = rings.length - 1; i >= 0; i--) {
@@ -642,6 +709,8 @@ function drawHud(now) {
     if (t > 1) { rings.splice(i, 1); continue }
     if (r.node.scr) ringAt(r.node.scr, r.node.px + 4 + t * 34, r.color, Math.min(1, t * 7) * (1 - t) * .7)
   }
+
+  reticles(now) // under the labels, so a name is never struck through by its own ring
 
   if (level === 0) {
     // a project with a session at work, or one waiting on you, wears a ring in that colour
@@ -655,33 +724,39 @@ function drawHud(now) {
       ringAt(c.scr, r, c.hc, .75 * g, 1.5); ringAt(c.scr, r + 3, c.hc, .18 * g, 5)
     }
     const order = clusters.filter(c => c.scr).sort((a, b) => (b.running + b.waiting > 0) - (a.running + a.waiting > 0) || stuck(a) - stuck(b) || a.scr[2] - b.scr[2]) // the busy ones get their label first
-    if (hover && hover.type === 'cluster') projectLabel(hover, 1)
-    for (const c of order) if (c !== hover) projectLabel(c, Math.max(.35, Math.min(1, 1.4 - Math.abs(c.scr[2] - cam.dist) / cam.dist)))
+    for (const c of order) projectLabel(c, Math.max(.35, Math.min(1, 1.4 - Math.abs(c.scr[2] - cam.dist) / cam.dist)))
+    for (const c of wanted('cluster')) projectLabel(c, 1, OVER)
   } else if (level === 1) {
     // names go to the newest first, so those are the ones you can read
-    const list = focusC.nodes.filter(n => n.scr).sort((a, b) => (b === hover) - (a === hover) || a.rank - b.rank)
+    const list = focusC.nodes.filter(n => n.scr).sort((a, b) => a.rank - b.rank)
+    const name = (n, over) => {
+      const s = n.session, live = s.status !== 'done'
+      const parts = [{ text: clipText(s.title, 34), color: live || n.rank < 3 ? '#fff' : '#c3d2f2' }, { text: `  ${live ? (s.status === 'waiting' ? 'needs you' : 'running') : ago(Date.now() - s.ranAt)}`, color: STATUS_CSS[s.status] }]
+      return beside(parts, n, { font: F(n.rank < 3 || live ? 10.5 : 9.5), h: 16, hit: n, border: live || lit(n) ? `rgba(${css(STATUS[s.status])},.6)` : undefined, ...over })
+    }
     let shown = 0
     for (const n of list) {
-      const s = n.session, live = s.status !== 'done'
-      halo(n, 'h', live, STATUS[s.status], n.px + 3.5, 1, .8)
-      if (shown >= 16 && n !== hover) continue
-      const parts = [{ text: clipText(s.title, 34), color: live || n.rank < 3 ? '#fff' : '#c3d2f2' }, { text: `  ${live ? (s.status === 'waiting' ? 'needs you' : 'running') : ago(Date.now() - s.ranAt)}`, color: STATUS_CSS[s.status] }]
-      if (beside(parts, n, { font: F(n.rank < 3 || live ? 10.5 : 9.5), h: 16, hit: n, force: n === hover, border: live || n === hover ? `rgba(${css(STATUS[s.status])},.6)` : undefined })) shown++
+      halo(n, 'h', n.session.status !== 'done', STATUS[n.session.status], n.px + 3.5, 1, .8)
+      if (shown < 16 && name(n)) shown++
     }
+    for (const n of wanted('session')) name(n, OVER)
   } else if (level === 2) {
-    const list = prompts.filter(p => p.scr).sort((a, b) => (b === hover) - (a === hover) || a.k - b.k)
-    let shown = 0
-    for (const p of list) {
+    const list = prompts.filter(p => p.scr).sort((a, b) => a.k - b.k)
+    const name = (p, over) => {
       const live = promptLive(p)
-      halo(p, 'h', live, STATUS.running, p.px + 3.5, 1, .85)
-      if (shown >= 12 && p !== hover) continue
       const parts = [{ text: clipText(p.text, p.k === 0 ? 56 : 42), color: p.k < 3 ? '#fff' : '#c3d2f2' }, { text: `  ${did(p)}`, color: '#6b82b0' }]
       if (p.failed) parts.push({ text: `  ✗ ${p.failed}`, color: STATUS_CSS.error })
       if (live) parts.push({ text: '  running', color: STATUS_CSS.running })
-      const o = { font: F(p.k === 0 ? 11 : p.k < 3 ? 10.5 : 9.5, p.k === 0 ? 700 : 600), h: p.k === 0 ? 18 : 16, hit: p, force: p === hover || p.k === 0, border: live ? `rgba(${css(STATUS.running)},.7)` : p === hover || p.k === 0 ? 'rgba(200,215,255,.55)' : undefined }
+      const o = { font: F(p.k === 0 ? 11 : p.k < 3 ? 10.5 : 9.5, p.k === 0 ? 700 : 600), h: p.k === 0 ? 18 : 16, hit: p, force: p.k === 0, border: live ? `rgba(${css(STATUS.running)},.7)` : lit(p) || p.k === 0 ? 'rgba(200,215,255,.55)' : undefined, ...over }
       // the newest is named above its dot, where a long prompt has room; the rest beside theirs
-      if (p.k === 0 ? p.grow > .5 && label(parts, p.scr[0], p.scr[1] - p.px - 16, { ...o, center: true }) : beside(parts, p, o)) shown++
+      return p.k === 0 ? p.grow > .5 && label(parts, p.scr[0], p.scr[1] - p.px - 16, { ...o, center: true }) : beside(parts, p, o)
     }
+    let shown = 0
+    for (const p of list) {
+      halo(p, 'h', promptLive(p), STATUS.running, p.px + 3.5, 1, .85)
+      if (shown < 12 && name(p)) shown++
+    }
+    for (const p of wanted('prompt')) name(p, OVER)
   } else {
     const head = chain.find(t => !t.up && t.k === 0), tail = chain.find(t => !t.up)
     // The main timeline: one bold, pale line from the first call to the latest, bead to bead. It is the
@@ -698,35 +773,34 @@ function drawHud(now) {
       ctx.beginPath(); ctx.moveTo(a[0] + ux * (t.prev.px + 1.5), a[1] + uy * (t.prev.px + 1.5)); ctx.lineTo(a[0] + ux * end, a[1] + uy * end); ctx.stroke()
     }
     const text = t => [...(t === head ? [{ text: 'LATEST  ', color: '#fff' }] : t === tail ? [{ text: 'FIRST  ', color: '#8fa3d0' }] : []), { text: toolName(t.name), color: CAT_CSS[t.cat] }, { text: t.label ? ' ' + clipText(t.label, t.kind === 'agent' ? 38 : 30) : '' }, ...(t.kind === 'agent' && t.agentType ? [{ text: `  ${t.agentType}`, color: '#6b82b0' }] : [])]
-    const name = (t, force) => beside(text(t), t, { font: F(t.kind === 'agent' ? 10.5 : 9.5, t.kind === 'agent' ? 700 : 600), h: t.kind === 'agent' ? 16 : 14, pad: 4, hit: t, force, border: force || taskStatus(t) === 'running' ? `rgba(${css(taskStatus(t) === 'error' ? STATUS.error : CAT[t.cat])},.7)` : undefined })
+    const name = (t, force, over) => beside(text(t), t, { font: F(t.kind === 'agent' ? 10.5 : 9.5, t.kind === 'agent' ? 700 : 600), h: t.kind === 'agent' ? 16 : 14, pad: 4, hit: t, force, ...over, border: force || over || taskStatus(t) === 'running' ? `rgba(${css(taskStatus(t) === 'error' ? STATUS.error : CAT[t.cat])},.7)` : undefined })
     // the head wears a double ring, and both ends are always named
     const sel = tasks.get(selected)
     if (head) name(head, true)
     if (tail && tail !== head) name(tail, true)
     if (sel && sel.scr && sel !== head && sel !== tail) name(sel, true)
-    if (hover && hover.type === 'task' && hover !== sel && hover !== head && hover !== tail) name(hover, true)
     for (const t of chain) {
       const st = taskStatus(t)
       halo(t, 'h', st === 'running', CAT[t.cat], t.px + 3.5)
       halo(t, 'he', st === 'error', STATUS.error, t.px + 2.5, 1, .8)
-      halo(t, 'hs', t.id === selected, [1, 1, 1], t.px + 6)
       // the head's double ring passes from the old head to the new one
       halo(t, 'hh', t === head, [1, 1, 1], t.px + 5, 1.5); halo(t, 'hi', t === head, [1, 1, 1], t.px + 9, 1, .3)
     }
     if (thought.scr && thought.live) { ctx.font = F(9.5); ctx.textBaseline = 'middle'; ctx.textAlign = 'center'; ctx.fillStyle = `rgba(190,200,255,${.85 * Math.min(1, (thought.live.amt - .3) * 2)})`; ctx.fillText('thinking…', thought.scr[0], thought.scr[1] + 22); ctx.textAlign = 'left' }
     // names for what matters now: agents, anything running, then the newest
-    const rest = chain.filter(t => t !== sel && t !== hover && t !== head && t !== tail)
+    const rest = chain.filter(t => t !== sel && t !== head && t !== tail)
     for (const t of rest) if (t.kind === 'agent') name(t)
     for (const t of rest) if (t.kind !== 'agent' && taskStatus(t) === 'running') name(t)
     const recent = rest.filter(t => t.kind !== 'agent' && taskStatus(t) !== 'running').slice(-14).reverse().sort((a, b) => stuck(a) - stuck(b))
     let n = 0
     for (const t of recent) { if (n >= 10) break; if (name(t)) n++ }
+    for (const t of wanted('task')) name(t, false, OVER)
   }
 
   // key: what the colours on this layer mean
   const key = level === 3 ? [['read', CAT_CSS.read], ['write', CAT_CSS.write], ['shell', CAT_CSS.shell], ['agent', CAT_CSS.agent], ['web', CAT_CSS.web], ['mcp', CAT_CSS.mcp], ['other', CAT_CSS.other], ['said', CAT_CSS.reply], ['failed', STATUS_CSS.error], ['○ running', ''], ['· an outpost per call · satellites are an agent\'s calls · drag to turn the planet', '']]
-    : level === 2 ? [['being worked on', STATUS_CSS.running], ['scorched: a call failed', '#ff8a5c'], ['· a planet per prompt · newest on the inner orbit · bigger = more work · a moon per agent', '']]
-    : [['running', STATUS_CSS.running], ['needs you', STATUS_CSS.waiting], [level === 0 ? '· a galaxy per project · the ones in use drift to the centre' : '· a star per session · white-hot = newest, ember = oldest', '']]
+    : level === 2 ? [['being worked on', STATUS_CSS.running], ['scorched: a call failed', '#ff8a5c'], ['· a planet per prompt · newest on the inner orbit · bigger = more work · a moon per agent · double-click to land', '']]
+    : [['running', STATUS_CSS.running], ['needs you', STATUS_CSS.waiting], [level === 0 ? '· a galaxy per project · click to mark · double-click to enter' : '· a star per session · white-hot = newest, ember = oldest · double-click to enter', '']]
   ctx.font = F(9); ctx.textBaseline = 'middle'
   let kx = 10
   for (const [name, color] of key) {
@@ -774,7 +848,7 @@ function chrome() {
   if (level === 3) crumb(clipText(focusP.text, 34), null, true)
   const btn = $('act')
   $('pstate').textContent = ['1/4 · UNIVERSE · PROJECTS', '2/4 · GALAXY · SESSIONS', '3/4 · SOLAR SYSTEM · PROMPTS', '4/4 · PLANET · AGENTS + TOOL CALLS'][level]
-  $('hint').textContent = ['click or zoom into a galaxy', 'click or zoom into a star · esc: back', 'click or zoom into a planet · enter: open in Claude · esc: back', 'click an outpost or satellite for what its call returned · drag to turn the planet · esc: back'][level]
+  $('hint').textContent = ['double-click or zoom into a galaxy', 'double-click or zoom into a star · esc: back', 'double-click or zoom into a planet · enter: open in Claude · esc: back', 'click an outpost or satellite for what its call returned · drag to turn the planet · esc: back'][level]
   if (level === 0) { btn.hidden = true; $('ptext').textContent = clusters.length ? 'all projects' : '' }
   else if (level === 1) { btn.hidden = false; btn.textContent = 'NEW SESSION +'; btn.onclick = () => api('/new', { path: focusC.project.path }); $('ptext').textContent = `${focusC.project.parent}/${focusC.project.name}` }
   else { btn.hidden = false; btn.textContent = 'OPEN IN CLAUDE ↗'; btn.onclick = () => openSession(focusS); $('ptext').textContent = level === 2 ? focusS.session.title : focusP.text }
@@ -904,6 +978,16 @@ function onState(s) {
   build(Array.isArray(s.projects) ? s.projects : [])
   focusC = pc ? clusters.find(c => c.project.path === pc) || null : null
   focusS = ps ? byId.get(ps) || null : null
+  // build() makes every galaxy anew, so what is marked or under the pointer is handed on to the new one,
+  // ring and all; left on the old one, the ring would stay where that galaxy was and the view would leave it behind
+  const again = o => {
+    if (!o || o.type !== 'cluster') return o
+    const c = clusters.find(c => c.project.path === o.project.path) || null, m = marks.get(o)
+    marks.delete(o); if (c && m) marks.set(c, m)
+    return c
+  }
+  focus = again(focus); hover = again(hover)
+  for (const o of [...marks.keys()]) if (o.type === 'cluster' && !clusters.includes(o)) marks.delete(o)
   if (level >= 2 && !focusS) go(focusC ? 1 : 0, focusC)
   else if (level === 1 && !focusC) go(0)
   else { if (level === 0 && first) cam.tDist = overviewDist(); if (level >= 2) recount(); chrome() }
@@ -913,7 +997,7 @@ function onActivity(e) {
   const n = byId.get(e.appId)
   // one quiet ring per session every few seconds, however fast it is calling tools
   const t = performance.now()
-  if (n && !e.replay && level < 2 && t - (n.pingAt || 0) > 4000) { n.pingAt = t; rings.push({ node: n, at: t, color: STATUS.running }) }
+  if (n && !e.replay && level === 1 && n.cluster === focusC && t - (n.pingAt || 0) > 4000) { n.pingAt = t; rings.push({ node: n, at: t, color: STATUS.running }) }
   if (level < 2) panels()
 }
 // the whole of a session, on zooming into it: its prompts unfurl from the centre, newest first
@@ -974,5 +1058,5 @@ function connect() {
 setInterval(() => { $('clock').textContent = new Date().toTimeString().slice(0, 8); for (const s of document.querySelectorAll('[data-since]')) s.textContent = `${took({ startedAt: +s.dataset.since })}…` }, 1000)
 if (DEMO) document.title = 'Session Map (demo)'
 resize(); build([]); chrome(); connect(); requestAnimationFrame(frame)
-window.__map = { go, jumpTo, state: () => ({ level, clusters, sessions, prompts, chain, cam, focusS, focusP, thought }) } // for trying things from the console
+window.__map = { go, jumpTo, mark, state: () => ({ level, focus, hover, clusters, sessions, prompts, chain, cam, focusS, focusP, thought }) } // for trying things from the console
 
