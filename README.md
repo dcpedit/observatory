@@ -81,7 +81,7 @@ A strip under the header lists every session that is running or waiting on you, 
 - **Replay.** Open a planet and choose Replay beside the prompt. The map, log and branch counts follow the same timeline. Long gaps are compressed to fit up to 15 seconds at normal speed. Replay uses recorded events only. New calls on the same prompt return the view to live activity.
 - **City lights and auroras.** As the camera settles into orbit, the main thread lights up on the night side. Each cluster marks a call. The colour shows the kind of tool, white marks Claude’s notes and replies, red signals failure and a pulsing light with a ring means a call is running. Agent calls branch into luminous ribbons above the surface. Nested agents branch again.
 - The newest main-thread event is labelled `LATEST`. Hover over a light or a log row to see its caption, or click to open the call. Drag to bring the far side into view. The selected caption stays pinned while you preview another call. If the selected light turns out of sight, its line disappears until the light returns. Select another call to replace the pin or press Esc to clear it.
-- When Claude is thinking, sparks gather at the next site and flow into the new light when a call arrives.
+- While Claude is thinking, golden streets branch across the globe at the next site. A side caption points to the growing city. When a main-thread tool starts, its colour travels through those streets. Each site keeps its own layout during replay and across restarts. Street lights shine more brightly at night.
 - New galaxies, stars, planets and lights grow into view.
 - Once you are inside a galaxy, the others are scenery: no labels, and nothing happens when you point at or click them.
 - The nebula, the far stars, each galaxy's dust and the motes you fly past are scenery. They carry no information.
@@ -147,6 +147,7 @@ companion/space.html         the map window
 companion/space/main.js      the map: layout, camera, labels, panels, live data
 companion/space/scene.js     the scenery: sky, galaxies, sun, planets, surface lights and auroras
 companion/space/replay.js    the playback clock for recorded events
+companion/space/city.js      branching street layouts and light timings
 companion/space/galaxy.js    seeded spiral arms, session placement and project framing
 companion/space/world.js     seeded planet profiles, call positions and fractures
 companion/space/util.js      shared math

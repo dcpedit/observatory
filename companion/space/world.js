@@ -129,5 +129,5 @@ export function callSites(events) {
   const scars = ordered.filter(t => t.status === 'error').map(call => ({
     call, normal: norm(sites.get(call.id).home), seed: rng(hash(call.id))() * 100,
   }))
-  return { ordered, scars, sites, next: stops[main.length], last: main.at(-1)?.longitude ?? 0 }
+  return { ordered, scars, sites, nextIndex: main.length, next: stops[main.length], last: main.at(-1)?.longitude ?? 0 }
 }

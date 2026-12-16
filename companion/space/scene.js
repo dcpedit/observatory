@@ -4,9 +4,10 @@
 //   sky        a nebula painted once into a cube, and far stars
 //   dust       motes around the camera at every scale, so that zooming reads as travelling
 //   galaxies   one per project: a spiral of dust with a glowing core
-//   sprites    main.js's own points: session stars, glows, engine light, thinking clouds
+//   sprites    main.js's own points: session stars, glows, engine light
 //   sun        the session you are inside
 //   planets    one per prompt, with rings and moons
+//   streets    branching roads and windows on the globe
 //   trails     one luminous path per connection, rising into aurorae for agent branches
 import { armAngle, galaxyFor } from './galaxy.js'
 import { sunlight, worldFor, PLANET_R } from './world.js'
@@ -40,7 +41,7 @@ export function init(canvas) {
   renderer.toneMappingExposure = 1.15
   scene = new THREE.Scene()
   camera = new THREE.PerspectiveCamera(46, 1, .01, 6000)
-  makeSky(); makeDust(); makeSprites(); makeTrails(); makeSun()
+  makeSky(); makeDust(); makeSprites(); makeTrails(); makeStreets(); makeSun()
   const target = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4 })
   composer = new EffectComposer(renderer, target)
   composer.addPass(new RenderPass(scene, camera))
@@ -56,7 +57,7 @@ function warm() {
   const g = makeGalaxy({ seed: 1, tint: [1, 1, 1], tiltX: 0, tiltZ: 0 }), p = makePlanet(worldFor('', 'warm'))
   p.mesh.add(scarMesh(1))
   planets.delete(p.key)
-  const all = [sun, corona, glare, sprites, trails, atmosphere, p.mesh, p.orbit, ...p.moons], was = all.map(o => o.visible)
+  const all = [sun, corona, glare, sprites, trails, streets, atmosphere, p.mesh, p.orbit, ...p.moons], was = all.map(o => o.visible)
   for (const o of all) o.visible = true
   renderer.compile(scene, camera)
   all.forEach((o, i) => (o.visible = was[i]))
@@ -336,7 +337,7 @@ function spriteGeometry() {
 function makeSprites() {
   sprites = new THREE.Points(spriteGeometry(), new THREE.ShaderMaterial({
     ...add, uniforms: { uPx, uRatio },
-    // kinds: 1 star (core, halo, spikes) · 2 thought (soft) · 3 glow (softer) · 4 hot point · 5 city halo
+    // kinds: 1 star (core, halo, spikes) · 2 soft point · 3 glow (softer) · 4 hot point · 5 city halo
     vertexShader: `attribute vec4 aCol; attribute vec3 aMisc; uniform float uPx, uRatio; varying vec4 vCol; varying float vKind;
       void main() {
         vec4 mv = viewMatrix * vec4(position, 1.); float z = max(-mv.z, .001);
@@ -821,6 +822,108 @@ function stepTrails(s) {
   ib.clearUpdateRanges(); ib.addUpdateRange(0, i); ib.needsUpdate = true
 }
 
+// Each short street joins two points on the globe. Expand it in view space
+// so even a subpixel road has a soft edge, with a brighter window at its end.
+let streets
+function streetGeometry(count) {
+  const g = new THREE.InstancedBufferGeometry().copy(new THREE.PlaneGeometry(1, 1))
+  const ib = new THREE.InstancedInterleavedBuffer(new Float32Array(count * 16), 16)
+  ib.setUsage(THREE.DynamicDrawUsage)
+  for (const [name, size, offset] of [['aStart',3,0], ['aEnd',3,3], ['aTiming',4,6], ['aColor',4,10], ['aAge',2,14]]) {
+    g.setAttribute(name, new THREE.InterleavedBufferAttribute(ib, size, offset))
+  }
+  g.instanceCount = 0
+  return g
+}
+function makeStreets() {
+  streets = new THREE.Mesh(streetGeometry(512), new THREE.ShaderMaterial({
+    ...add, uniforms: { uPx, uRatio, uL: { value: light } },
+    vertexShader: `
+      attribute vec3 aStart, aEnd;
+      attribute vec4 aTiming, aColor;
+      attribute vec2 aAge;
+      uniform float uPx, uRatio;
+      uniform vec3 uL;
+      varying vec3 vRoad;
+      varying vec4 vTiming, vColor;
+      varying vec2 vAge;
+      void main() {
+        vec4 start = modelViewMatrix * vec4(aStart,1.), end = modelViewMatrix * vec4(aEnd,1.);
+        float px = uRatio / uPx;
+        vec2 delta = (end.xy / -end.z - start.xy / -start.z) / px;
+        float span = length(delta);
+        vec2 dir = span > .001 ? delta / span : vec2(1.,0.);
+        vec4 p = mix(start,end,uv.x);
+        vec2 pad = (uv - .5) * 6.;
+        p.xy += (dir * pad.x + vec2(-dir.y,dir.x) * pad.y) * (-p.z * px);
+        gl_Position = projectionMatrix * p;
+        vec3 normal = normalize(mat3(modelMatrix) * aEnd);
+        float day = smoothstep(-.12,.64,dot(normal,uL));
+        vRoad = vec3(uv.x * span + pad.x, pad.y, span);
+        vTiming = aTiming;
+        vAge = aAge;
+        vColor = vec4(pow(aColor.rgb,vec3(2.2)), aColor.a * mix(1.3,.55,day));
+      }`,
+    fragmentShader: `
+      varying vec3 vRoad;
+      varying vec4 vTiming, vColor;
+      varying vec2 vAge;
+      void main() {
+        float x = vRoad.x, y = vRoad.y, span = vRoad.z;
+        float along = clamp(x / max(.01,span),0.,1.);
+        float arrival = mix(vTiming.x,vTiming.y,along);
+        float phase = vTiming.z, brightness = vTiming.w;
+        float age = vAge.x, elapsed = vAge.y;
+        // Independent branch rhythms drift in and out of sync. A tool
+        // arriving early completes any streets still waiting to appear.
+        float wave = elapsed - .205 * arrival;
+        float settle = smoothstep(0.,.32,wave);
+        float flash = settle * (1. - smoothstep(.32,.64,wave));
+        float lit = max(smoothstep(0.,.27,age - arrival),settle);
+        float clock = age - arrival * .81;
+        float pulse = pow(.5 + .5 * sin(clock * (1.9 + phase * .2) + phase + .9*sin(clock*1.13)), 6.);
+        float flicker = .5 + .5 * sin(age * (2. + brightness) + brightness * 74.);
+        float road = exp(-6. * y*y) * smoothstep(-.4,.4,x) * (1. - smoothstep(span-.4,span+.4,x));
+        float d = length(vec2(x - span, y));
+        float windowLight = exp(-2.4*d*d) + .13 * exp(-.5*d*d);
+        vec3 gold = vec3(1.,.48,.12);
+        vec3 tint = mix(gold, vColor.rgb, settle * (.56 + .44*flash));
+        float power = mix(.7 + .95*pulse + .27*flicker, .64 + 1.9*flash, settle);
+        float intensity = (.12 + .32 * brightness) * road + 2.2 * brightness * windowLight;
+        intensity *= lit * power * smoothstep(.08,1.3,span);
+        gl_FragColor = vec4(tint * intensity * vColor.a, 1.);
+      }`,
+  }))
+  streets.frustumCulled = false
+  scene.add(streets)
+}
+function stepStreets(s) {
+  const count = s.cities.reduce((n, c) => n + c.city.streets.length, 0)
+  streets.visible = count > 0
+  if (!count) return
+  streets.position.fromArray(s.focusP.pos)
+  streets.rotation.y = -s.focusP.yaw
+  streets.scale.setScalar(s.scale)
+  if (streets.geometry.attributes.aStart.count < count) {
+    streets.geometry.dispose()
+    streets.geometry = streetGeometry(count * 2)
+  }
+  const ib = streets.geometry.attributes.aStart.data
+  let i = 0
+  for (const { city, color, gain, age, elapsed } of s.cities) {
+    for (const road of city.streets) {
+      ib.array.set(road.from, i); ib.array.set(road.to, i + 3)
+      ib.array[i + 6] = road.delay; ib.array[i + 7] = road.arrival
+      ib.array[i + 8] = road.phase; ib.array[i + 9] = road.brightness
+      ib.array.set(color, i + 10); ib.array[i + 13] = gain
+      ib.array[i + 14] = age; ib.array[i + 15] = elapsed
+      i += 16
+    }
+  }
+  streets.geometry.instanceCount = count
+  ib.clearUpdateRanges(); ib.addUpdateRange(0, i); ib.needsUpdate = true
+}
+
 // ───────────────────────── one frame
 // s: { time, dt, eye, dist, pxScale, level, deep, clusters, focusC, focusP, prompts, chain, sun, hover, status, nSprite, scale }
 export function render(s) {
@@ -829,6 +932,6 @@ export function render(s) {
   const ib = sprites.geometry.userData.ib
   sprites.geometry.setDrawRange(0, s.nSprite); sprites.visible = s.nSprite > 0
   ib.clearUpdateRanges(); ib.addUpdateRange(0, s.nSprite * 10); ib.needsUpdate = true
-  stepPlanets(s); stepSun(s); stepTrails(s)
+  stepPlanets(s); stepSun(s); stepTrails(s); stepStreets(s)
   composer.render(s.dt)
 }

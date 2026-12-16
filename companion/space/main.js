@@ -1,10 +1,11 @@
 // The Session Map as a universe: what is where, what it means, the labels, the console, the live data.
 // What it all looks like is scene.js.
-import { orbitSweep, worldFor, fractureStrength, callSites, S_STEP, GROUND, PLANET_R } from './world.js'
+import { orbitSweep, worldFor, fractureStrength, callSites, PLANET_R } from './world.js'
 import { frameProjects, overviewPitch, overviewYaw, galaxyFor, galaxyPitch, sessionSites } from './galaxy.js'
+import { cityAt } from './city.js'
 import { timeline } from './replay.js'
 import * as scene from './scene.js'
-import { hash, rng, gauss, lerp, sub, len, norm, cross, hsl, swell, tilt, planetOf } from './util.js'
+import { hash, rng, lerp, sub, len, norm, hsl, swell, tilt, planetOf } from './util.js'
 const { token: TOKEN, demo: DEMO } = window.MAP
 const $ = id => document.getElementById(id)
 
@@ -185,45 +186,40 @@ const promptLive = p => p.running > 0 || (p.k === 0 && focusS && focusS.session.
 // ───────────────────────── layer 3: what one prompt set off, built on its planet and in orbit round it
 // Surface lights follow the main thread. An agent's children follow a raised arc in
 // the same coordinate frame, so both the lights and their paths turn with the world.
-const ORBIT_DIST = 1.55, LIGHTS = 36
+const ORBIT_DIST = 1.55
 const rotY = (a, v) => { const c = Math.cos(a), sn = Math.sin(a); return [v[0] * c - v[2] * sn, v[1], v[0] * sn + v[2] * c] }
-// A seeded scatter along several small branching streets. Cache in the planet's
-// frame so a city keeps its shape across updates, selection and camera moves.
-function city(t) {
-  const random = rng(hash(t.id)), normal = norm(t.home), side = norm(cross(normal, t.fly))
-  const spread = t.kind === 'agent' ? .058 : .049
-  let angle = 0, radius = 0
-  return Array.from({ length: LIGHTS }, (_, i) => {
-    if (i % 6 === 0) { angle = random() * Math.PI * 2; radius = 0 }
-    angle += (random() - .5) * .6
-    radius += random() * spread / 4
-    const x = Math.cos(angle) * radius, y = Math.sin(angle) * radius
-    const point = norm(t.home.map((v, a) => v + x * t.fly[a] + y * side[a]))
-    return point.map(v => v * GROUND)
-  })
-}
 function buildChain(entering) {
   if (!focusP) { chain = []; return }
   focusP.layout ??= callSites(focusP.events)
-  const { sites, next, last, ordered } = focusP.layout
+  if (entering) thought.live = null
+  const { sites, last, ordered } = focusP.layout
   chain = ordered
   const fresh = []
   for (const site of sites.values()) {
     const { call: t, home, fly, index, depth, k, prev, longitude } = site
     t.type = 'task'; t.cat ??= catOf(t.name); t.phase ??= (hash(t.id) % 628) / 100
     t.up = site.parent?.call
-    const survey = !depth && !entering && !t.rel && thought.live?.amt > .25 ? thought.live : null
     if (!t.rel) {
       body(t, home)
       if (entering) t.wait = Math.min(.9, (depth ? index : k) * .012)
       else fresh.push(t)
     }
     Object.assign(t, { home, fly, depth, k, prev, longitude })
-    if (t.siteIndex !== index) { t.city = null; t.siteIndex = index }
-    if (!depth && t.cat !== 'reply') t.city ??= city(t)
-    if (survey) { survey.feed = { to: t, at: performance.now() }; thought.live = null; t.rate = 1.15 }
+    if (depth || t.cat === 'reply') { t.city = null; continue }
+    if (t.city?.index !== index) {
+      const preview = thought.live
+      if (preview?.city.index === index) {
+        t.city = preview.city
+        t.formation = { at: performance.now(), age: preview.age, gain: preview.grow }
+        thought.live = null
+      } else {
+        t.city = cityAt(focusP.world.key, index, home, fly)
+        t.formation = null
+      }
+    }
   }
-  focusP.next = next
+  focusP.next = focusP.layout.next
+  focusP.nextIndex = focusP.layout.nextIndex
   focusP.yawTo = (focusP.face ?? 0) + .3 - last
   // Only reframe if the user hasn't zoomed manually since entering this prompt.
   const frameDist = chain.some(t => t.depth > 1) ? 2.02 : chain.some(t => t.up) ? 1.86 : ORBIT_DIST
@@ -578,7 +574,7 @@ function frame(now) {
 
   for (const c of clusters) { c.scr = project(c.center); c.scrR = c.scr ? Math.max(18, c.gR * .8 * cssPx / c.scr[2]) : 0 }
 
-  const nodeData = scene.spriteBuf(sessions.length + prompts.length + calls.length * (LIGHTS + 2) + THOUGHTS * Math.max(4, thought.clouds.length + 1) + 8)
+  const nodeData = scene.spriteBuf(sessions.length + prompts.length + calls.length * 2 + 8)
   let o = 0
   const put = (p, c, a, size, phase, kind = 1) => { nodeData[o++] = p[0]; nodeData[o++] = p[1]; nodeData[o++] = p[2]; nodeData[o++] = c[0]; nodeData[o++] = c[1]; nodeData[o++] = c[2]; nodeData[o++] = a; nodeData[o++] = size; nodeData[o++] = phase; nodeData[o++] = kind }
   // stars: the newer the session, the bigger and brighter; the one you are inside has become the sun
@@ -624,7 +620,7 @@ function frame(now) {
   const reveal = smooth((deep - .18) / .76)
   const inspect = level === 3 ? hover || focus : null
   const branch = inspect?.kind === 'agent' ? inspect : inspect?.up
-  const point = [0, 0, 0]
+  const cities = []
   if (planet) for (const t of calls) {
     const st = taskStatus(t), run = st === 'running'
     const c = st === 'error' ? STATUS.error : st === 'stopped' ? STATUS.stopped : CAT[t.cat]
@@ -635,68 +631,49 @@ function frame(now) {
     const gain = t.gain = reveal * growth * t.emphasis * (st === 'stopped' ? .36 : 1)
     t.scr = gain > .001 && !behind(t.pos) ? project(t.pos) : null
     t.px = t.scr ? Math.max(4, .013 * cssPx / t.scr[2]) : 0
+    if (t.city && (gain > .001 || t.formation)) {
+      const formation = !replay && t.formation
+      // Replay reserves .8s after the last cue. Finish the wave within it.
+      const elapsed = formation ? (now - formation.at) / 1000 : replay ? (replay.time - t.cue) * 2 : 2
+      const fade = smooth(elapsed / 1.35)
+      const intensity = formation ? lerp(reveal * formation.gain, gain, fade) : gain
+      cities.push({ city: t.city, color: c, gain: intensity, age: formation ? formation.age + elapsed : replay ? 0 : 5, elapsed })
+      if (elapsed >= 1.35 && !replay) t.formation = null
+    }
     if (!t.scr) continue
     const size = scale * (t.kind === 'agent' ? .105 : t.up ? .052 : .076) * (1 + beat * .4)
     put(t.pos, c, gain * (.31 + beat * .45), size * 1.42, t.phase, 5)
     put(t.pos, c, gain * (1.55 + beat), size * .45, t.phase, 4)
-    if (!t.up && t.city) {
-      const cs = Math.cos(planet.yaw), sn = Math.sin(planet.yaw)
-      for (let i = 0; i < t.city.length; i++) {
-        const v = t.city[i]
-        point[0] = planet.pos[0] + scale * (cs * v[0] - sn * v[2])
-        point[1] = planet.pos[1] + scale * v[1]
-        point[2] = planet.pos[2] + scale * (sn * v[0] + cs * v[2])
-        put(point, i % 3 ? c : [1, .79, .48], gain * .95, scale * (.006 + .002 * (i % 4)), t.phase, 2)
-      }
-    }
   }
 
-  // Sparks gather at the next site while Claude is thinking.
   const thinks = thinking()
   if (thinks !== thought.was) { thought.was = thinks; panels() }
-  thought.scr = null
-  if (level !== 3 || replay) { thought.clouds.length = 0; thought.live = null }
-  else {
-    if (thinks && !thought.live) { const [at, fly] = focusP.next, up = norm(at); thought.clouds.push(thought.live = { rel: at, e1: fly, e2: cross(up, fly), up, amt: 0, seed: (now % 1000) / 10, feed: null }) }
-    const live = thought.live
-    if (live) {
-      live.amt = lerp(live.amt, thinks ? 1 : 0, 1 - Math.exp(-dt * (thinks ? 1.6 : 4)))
-      if (!thinks && live.amt < .02) { thought.clouds.splice(thought.clouds.indexOf(live), 1); thought.live = null } // the turn ended with nothing more to do: it fades
-      else if (live.amt > .3) { const r = rotY(focusP.yaw, live.rel), at = [focusP.pos[0] + r[0], focusP.pos[1] + r[1], focusP.pos[2] + r[2]]; thought.scr = behind(at) ? null : project(at) }
-    }
-    for (let ci = thought.clouds.length - 1; ci >= 0; ci--) {
-      const c = thought.clouds[ci], open = S_STEP * .7 * (.2 + .8 * c.amt), since = c.feed ? (now - c.feed.at) / 1000 : 0
-      if (c.feed && since > FEED_S + .1) { thought.clouds.splice(ci, 1); continue }
-      for (let i = 0; i < THOUGHTS; i++) {
-        // two rings on the ground, turning against each other, and a column of sparks climbing between them
-        const ring = i % 3, a = Math.floor(i / 3) * 6.2831853 / (THOUGHTS / 3) + c.seed + time * [.7, -1.4, 0][ring]
-        const rad = [1, .6, .1][ring] * open * (1 + (ring ? 0 : .06 * Math.sin(time * 2.2))), rise = ring === 2 ? ((time * .45 + i * .137) % 1) * open * 2.4 : open * .06
-        const cr = Math.cos(a) * rad, sr = Math.sin(a) * rad
-        const q = rotY(focusP.yaw, [c.rel[0] + c.e1[0] * cr + c.e2[0] * sr + c.up[0] * rise, c.rel[1] + c.e1[1] * cr + c.e2[1] * sr + c.up[1] * rise, c.rel[2] + c.e1[2] * cr + c.e2[2] * sr + c.up[2] * rise])
-        let p = [focusP.pos[0] + scale * q[0], focusP.pos[1] + scale * q[1], focusP.pos[2] + scale * q[2]]
-        let alpha = [.5, .42, .7][ring] * c.amt * (ring === 2 ? 1 - rise / (open * 2.4) : 1), size = [6, 5, 7][ring]
-        if (c.feed) {
-          // each light leaves in turn, slowly at first and then fast, curling round as it falls in
-          const u = Math.max(0, Math.min(1, (since - (i / THOUGHTS) * FEED_S * .55) / (FEED_S * .45))), e = u * u * (3 - 2 * u) * u
-          const to = c.feed.to.pos, dx = p[0] - to[0], dy = p[1] - to[1], dz = p[2] - to[2], turn = e * 2.4, cs = Math.cos(turn), sn = Math.sin(turn)
-          p = [to[0] + (dx * cs - dz * sn) * (1 - e), to[1] + dy * (1 - e), to[2] + (dx * sn + dz * cs) * (1 - e)]
-          size *= 1 - e * .75; alpha *= 1 - e * e * e; alpha *= 1 + e * 1.2 * (1 - e) // it brightens as it packs together, then is gone
-        }
-        put(p, [[.55, .8, 1], [.7, .6, 1], [.85, .95, 1]][ring], alpha * reveal, world(size), a, 2)
-      }
-    }
+  if (level !== 3 || replay) thought.live = null
+  if (thinks && (!thought.live || thought.live.city.index !== focusP.nextIndex)) {
+    const { next, nextIndex } = focusP
+    const city = cityAt(focusP.world.key, nextIndex, next[0], next[1])
+    thought.live = { id: 'thinking:' + nextIndex, city, grow: 0, age: 0, scr: null, k: -1 }
+  }
+  const live = thought.live
+  if (live) {
+    live.age += dt
+    live.grow = lerp(live.grow, thinks ? 1 : 0, 1 - Math.exp(-dt * (thinks ? 4 : 5)))
+    const offset = rotY(focusP.yaw, live.city.home)
+    const at = focusP.pos.map((v, i) => v + scale * offset[i])
+    live.scr = behind(at) ? null : project(at)
+    if (!thinks && live.grow < .01) thought.live = null
+    else cities.push({ city: live.city, color: CAT.reply, gain: live.grow * reveal, age: live.age, elapsed: -1 })
   }
 
   scene.render({
-    time, dt, eye, dist: cam.dist, pxScale, level, deep, clusters, focusC, focusP: planet, prompts, chain: calls, scale, hover, status: STATUS, nSprite: o / 10,
+    time, dt, eye, dist: cam.dist, pxScale, level, deep, clusters, focusC, focusP: planet, prompts, chain: calls, cities, scale, hover, status: STATUS, nSprite: o / 10,
     sun: level >= 2 && focusS ? { pos: focusS.pos, color: starColor(focusS), amt: sunAmt, live: focusS.session.status === 'running' } : null,
   })
 
   updateHover(now)
   drawHud(now)
 }
-const THOUGHTS = 45, FEED_S = 1.1
-const thought = { clouds: [], live: null, was: false, scr: null }
+const thought = { live: null, was: false }
 let busy = false, frameDt = .016
 // Is Claude thinking in the prompt on screen? Its turn is under way, it is the newest prompt, and nothing
 // it started is still running. A turn left hanging by a session that has since gone quiet does not count.
@@ -757,6 +734,7 @@ function captionText(o, latest) {
     const live = promptLive(o)
     return [o.text, did(o) + (o.failed ? ' · ' + o.failed + ' failed' : live ? ' · running' : ''), o.failed ? STATUS_CSS.error : live ? STATUS_CSS.running : STATUS_CSS.done]
   }
+  if (o === thought.live) return ['Claude is thinking', 'Next site', '#ffcc87']
   const prefix = o === focus ? 'SELECTED  ' : o === latest ? (replay ? 'REPLAY  ' : 'LATEST  ') : ''
   return [prefix + toolName(o.name), o.label || taskStatus(o), taskStatus(o) === 'error' ? STATUS_CSS.error : CAT_CSS[o.cat]]
 }
@@ -869,7 +847,7 @@ function mapLabels(objects, latest = null) {
     ctx.fillText(fit(title), left + 10, c.y - 7)
     ctx.fillStyle = tint; ctx.font = F(10)
     ctx.fillText(fit(info), left + 10, c.y + 8)
-    if (c.wanted && opacity > .3) labelRects.push({ x: left, y: c.y - height / 2, w: width, h: height, hit: c.o })
+    if (c.wanted && c.o !== thought.live && opacity > .3) labelRects.push({ x: left, y: c.y - height / 2, w: width, h: height, hit: c.o })
   }
   ctx.globalAlpha = 1
 }
@@ -965,11 +943,8 @@ function drawHud(now) {
       halo(call, 'h', st === 'running', CAT[call.cat], call.px + 5)
       halo(call, 'he', st === 'error', STATUS.error, call.px + 3)
     }
+    if (thought.live) shown.push(thought.live)
     mapLabels(deep > .78 ? shown : [], latest)
-    if (deep > .9 && thought.scr && thought.live) {
-      ctx.font = F(10); ctx.fillStyle = '#c3d2f2'
-      ctx.fillText('thinking…', thought.scr[0] - 25, thought.scr[1] + 22)
-    }
   }
 
   // key: what the colours on this layer mean
