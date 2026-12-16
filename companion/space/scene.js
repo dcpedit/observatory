@@ -414,7 +414,45 @@ function stepSun(s) {
 const sphere = new THREE.SphereGeometry(1, 72, 48), moonGeo = new THREE.SphereGeometry(1, 20, 14), ringGeo = new THREE.RingGeometry(1.4, 2.25, 96, 1)
 const circle = new THREE.BufferGeometry().setFromPoints(Array.from({ length: 193 }, (_, i) => new THREE.Vector3(Math.cos(i / 192 * 6.2831853), 0, Math.sin(i / 192 * 6.2831853))))
 const PLANET_VS = `varying vec3 vObj, vN, vW; void main() { vObj = position; vN = normalize(mat3(modelMatrix) * normal); vec4 w = modelMatrix * vec4(position, 1.); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`
+// The visible ring and its shadow sample the same bands in planet radii.
+// Filter fine divisions once they fall below a pixel in the system view.
+const RING_BANDS = `
+uniform vec2 uRing; // width, phase
+float bands(float radius) {
+  float t = (radius - 1.4) / max(.001, uRing.x);
+  float pixel = fwidth(t);
+  float broad = .5 + .5 * sin(t * 40. + uRing.y);
+  float fine = sin(t * 224. + uRing.y) * (1. - smoothstep(.004,.027,pixel));
+  float gap = smoothstep(.009,.024 + pixel,abs(t - .68));
+  float edge = smoothstep(0.,.06,t) * (1. - smoothstep(.91,1.,t));
+  float detail = (.27 + .46 * broad + .12 * fine) * (.74 + .26 * sin(t * 11. + 2. * uRing.y)) * gap;
+  return edge * mix(detail,.36,smoothstep(.04,.16,pixel));
+}`
+const RING_FS = `
+uniform vec3 uColor, uL, uCenter;
+uniform float uRadius, uDim, uOpacity, uDeep;
+varying vec3 vW;
+${RING_BANDS}
+void main() {
+  vec3 p = (vW - uCenter) / uRadius;
+  // Only the half behind the globe can fall into its shadow.
+  float sunward = dot(p,uL);
+  float clearance = length(p - min(0.,sunward) * uL);
+  float penumbra = .025 + min(.08,fwidth(clearance));
+  float lit = smoothstep(1. - penumbra,1. + penumbra,clearance);
+  // Continue the viewing ray past this fragment. If it grazes or hits
+  // terrain, thin the foreground ice without fading the sky behind it.
+  vec3 ray = normalize(vW - cameraPosition);
+  float miss = length(p - min(0.,dot(p,ray)) * ray);
+  float behind = smoothstep(.95,1.18,miss);
+  float nearFade = smoothstep(.03,.4,length(cameraPosition - vW) / uRadius);
+  float coverage = mix(1., (.13 + .87 * behind) * nearFade, uDeep);
+  vec3 color = mix(uColor,vec3(.84,.81,.76),.28) * mix(vec3(.06,.08,.14),vec3(1.),lit);
+  gl_FragColor = vec4(color * uDim, bands(length(p)) * coverage * uOpacity);
+}`
 const PLANET_FS = `
+uniform vec3 uAxis;
+${RING_BANDS}
 uniform float uType, uDim, uOpacity, uDeep, uTime, uTilt;
 uniform vec3 uL, uA, uB, uC, uAtm, uOffset, uTerrain, uWeather;
 varying vec3 vObj, vN, vW;
@@ -494,6 +532,13 @@ void main() {
   }
   float ndl = dot(N, uL), ndv = clamp(dot(N,V),0.,1.);
   float day = smoothstep(-.02 - .14*density,.16 + .19*density,ndl);
+  if (uRing.x > 0.) {
+    // Intersect the ray towards the star with the tilted equatorial plane.
+    float elevation = dot(uAxis,uL);
+    float distanceToRing = -dot(uAxis,N) / (abs(elevation) < .001 ? .001 : elevation);
+    float shadow = bands(length(N + distanceToRing * uL));
+    day *= 1. - shadow * step(0.,distanceToRing) * smoothstep(.001,.05,abs(elevation));
+  }
   vec3 col = alb * (day * 1.3 + .1);
   if (uDeep > .001) {
     relief += .072 * fbm(p * 24.);
@@ -583,6 +628,8 @@ const planets = new Map()
 function makePlanet(world) {
   const vector = values => ({ value: new THREE.Vector3(...values) })
   const uniforms = {
+    uRing: { value: new THREE.Vector2(world.rings ? .85 * world.ringWidth : 0, world.ringPhase) },
+    uAxis: vector([0, 1, 0]),
     uTime, uOpacity: { value: 1 }, uType: { value: world.type }, uTilt: { value: world.tilt },
     uDim: { value: 1 }, uDeep: { value: 0 }, uL: vector([1, 0, 0]),
     uA: vector(world.low), uB: vector(world.high), uC: vector(world.accent), uAtm: vector(world.atmosphere),
@@ -591,16 +638,18 @@ function makePlanet(world) {
   }
   const mesh = new THREE.Mesh(sphere, new THREE.ShaderMaterial({ uniforms, vertexShader: PLANET_VS, fragmentShader: PLANET_FS }))
   const ring = new THREE.Mesh(ringGeo, new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: { uSeed: { value: world.ringPhase }, uWidth: { value: world.ringWidth }, uOpacity: uniforms.uOpacity, uDim: { value: 1 }, uColor: vector(world.ringColor) },
-    vertexShader: `varying vec2 vP; void main() { vP = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }`,
-    fragmentShader: `uniform float uSeed, uWidth, uDim, uOpacity; uniform vec3 uColor; varying vec2 vP;
-      void main() { float t = (length(vP) - 1.4) / (.85 * uWidth), b = (.5 + .5 * sin(t * 40. + uSeed)) * (.55 + .45 * sin(t * 11. + uSeed * 2.)); gl_FragColor = vec4(uColor * .8 * uDim, smoothstep(0., .05, t) * (1. - smoothstep(.93, 1., t)) * (.2 + .6 * b) * uDim * uOpacity); }`,
+    transparent: true, depthWrite: false, side: THREE.DoubleSide,
+    uniforms: {
+      uRing: uniforms.uRing, uL: uniforms.uL, uDeep: uniforms.uDeep, uOpacity: uniforms.uOpacity,
+      uCenter: { value: mesh.position }, uRadius: { value: 1 }, uDim: { value: 1 }, uColor: vector(world.ringColor),
+    },
+    vertexShader: PLANET_VS, fragmentShader: RING_FS,
   }))
   ring.rotation.set(-Math.PI / 2, 0, -world.tilt, 'ZXY')
   mesh.add(ring)
   // a moon for each agent the prompt sent out: bare rock, lit by the same sun
   const mu = {
-    ...uniforms, uOffset: vector(world.offset.map(v => v + 31)), uType: { value: 0 },
+    ...uniforms, uRing: { value: new THREE.Vector2() }, uOffset: vector(world.offset.map(v => v + 31)), uType: { value: 0 },
     uDeep: { value: 0 }, uA: vector([.16, .15, .14]), uB: vector([.56, .53, .5]), uWeather: vector([0, 0, 0]),
   }
   const moonMat = new THREE.ShaderMaterial({ uniforms: mu, vertexShader: PLANET_VS, fragmentShader: PLANET_FS })
@@ -661,14 +710,22 @@ function stepPlanets(s) {
     if (mine) o.yaw = p.yaw || 0
     o.mesh.rotation.y = -o.yaw
     if (o.mesh.visible) stepScars(o, p)
-    const orbitFade = Math.max(0, 1 - o.deep * 2.5)
-    o.ring.visible = world.rings && orbitFade > 0
-    o.ring.material.uniforms.uDim.value = dim * orbitFade
-    k.moons && orbitFade > 0 && o.mesh.visible ? o.moons.forEach((m, i) => {
-      m.visible = i < k.moons
-      const a = s.time * (.09 + i * .03) + world.ringPhase + i * 2.1, d = R * (2.7 + i * .75)
-      m.position.set(p.pos[0] + Math.cos(a) * d, p.pos[1] + Math.sin(a * .7 + i) * d * .12, p.pos[2] + Math.sin(a) * d); m.scale.setScalar(R * (.2 - i * .025) * orbitFade)
-    }) : o.moons.forEach(m => (m.visible = false))
+    o.ring.visible = world.rings
+    if (world.rings) {
+      // Transform the actual ring normal along with the planet, including replay yaw.
+      u.uAxis.value.set(0, 0, 1).applyQuaternion(o.ring.quaternion).applyQuaternion(o.mesh.quaternion)
+      o.ring.material.uniforms.uRadius.value = o.mesh.scale.x
+      o.ring.material.uniforms.uDim.value = dim
+    }
+    o.moons.forEach((m, i) => {
+      m.visible = o.mesh.visible && i < k.moons
+      if (!m.visible) return
+      const a = s.time * (.09 + i * .03) + world.ringPhase + i * 2.1
+      // Widen the orbits beyond the surface camera's orbit as the globe grows.
+      const d = R * (lerp(2.7, 6, o.deep) + i * .75)
+      m.position.set(p.pos[0] + Math.cos(a) * d, p.pos[1] + Math.sin(a * .7 + i) * d * .12, p.pos[2] + Math.sin(a) * d)
+      m.scale.setScalar(R * (.2 - i * .025))
+    })
     // its orbit: brightest for the newest prompts, gone once you are down at a world
     const rr = Math.hypot(p.pos[0] - star[0], p.pos[2] - star[2]), want = (1 - s.deep) * (.1 + .5 * Math.exp(-p.k / 6)) * Math.min(1, p.grow * 2) * (p === s.hover ? 1.8 : 1)
     o.orbit.material.opacity = lerp(o.orbit.material.opacity, want, .1)
