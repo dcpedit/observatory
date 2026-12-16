@@ -13,6 +13,7 @@ import { armAngle, galaxyFor } from './galaxy.js'
 import { sunlight, worldFor, PLANET_R } from './world.js'
 import * as THREE from 'three'
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'
+import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js'
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js'
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js'
@@ -35,6 +36,52 @@ const uPx = { value: 1 }, uTime = { value: 0 }, uRatio = { value: 1 }
 const m4 = new THREE.Matrix4()
 const add = { blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }
 
+// Read the shaded globe before drawing the network. A small, filtered luminance
+// map includes clouds, ice, ring shadows and highlights without a CPU readback.
+// Render back into the same depth buffer so the globe still hides far-side roads.
+const network = new THREE.Scene()
+let networkPass
+const luminance = new THREE.WebGLRenderTarget(1, 1, { format: THREE.RedFormat, depthBuffer: false })
+const contrast = { transparent: true, depthWrite: false, premultipliedAlpha: true }
+const surfaceUniforms = { uLuma: { value: luminance.texture }, uViewport: { value: new THREE.Vector2() } }
+const SURFACE = `
+  uniform sampler2D uLuma;
+  uniform vec2 uViewport;
+  float surfaceBrightness() {
+    return smoothstep(.045, .48, texture2D(uLuma, gl_FragCoord.xy / uViewport).r);
+  }
+`
+class NetworkPass extends RenderPass {
+  constructor() {
+    super(network, camera)
+    this.clear = false
+    this.sample = new FullScreenQuad(new THREE.ShaderMaterial({
+      depthTest: false, depthWrite: false,
+      uniforms: { uScene: { value: null } },
+      vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy,0.,1.); }`,
+      fragmentShader: `
+        varying vec2 vUv;
+        uniform sampler2D uScene;
+        void main() {
+          vec2 d = 1. / vec2(textureSize(uScene, 0));
+          vec3 rgb = .25 * (texture2D(uScene,vUv+d).rgb + texture2D(uScene,vUv-d).rgb
+                         + texture2D(uScene,vUv+vec2(d.x,-d.y)).rgb + texture2D(uScene,vUv+vec2(-d.x,d.y)).rgb);
+          gl_FragColor = vec4(dot(rgb,vec3(.2126,.7152,.0722)),0.,0.,1.);
+        }`,
+    }))
+  }
+  setSize(w, h) {
+    surfaceUniforms.uViewport.value.set(w, h)
+    luminance.setSize(Math.ceil(w / 4), Math.ceil(h / 4))
+  }
+  render(renderer, write, read) {
+    this.sample.material.uniforms.uScene.value = read.texture
+    renderer.setRenderTarget(luminance)
+    this.sample.render(renderer)
+    super.render(renderer, write, read)
+  }
+}
+
 export function init(canvas) {
   renderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: false, powerPreference: 'high-performance' })
   renderer.toneMapping = THREE.ACESFilmicToneMapping
@@ -45,6 +92,8 @@ export function init(canvas) {
   const target = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4 })
   composer = new EffectComposer(renderer, target)
   composer.addPass(new RenderPass(scene, camera))
+  networkPass = new NetworkPass()
+  composer.addPass(networkPass)
   composer.addPass(new UnrealBloomPass(new THREE.Vector2(4, 4), .5, .5, 1))
   composer.addPass(new OutputPass())
   warm()
@@ -57,9 +106,10 @@ function warm() {
   const g = makeGalaxy({ seed: 1, tint: [1, 1, 1], tiltX: 0, tiltZ: 0 }), p = makePlanet(worldFor('', 'warm'))
   p.mesh.add(scarMesh(1))
   planets.delete(p.key)
-  const all = [sun, corona, glare, sprites, trails, streets, atmosphere, p.mesh, p.orbit, ...p.moons], was = all.map(o => o.visible)
+  const all = [sun, corona, glare, sprites, trails, streets, streetShade, atmosphere, p.mesh, p.orbit, ...p.moons], was = all.map(o => o.visible)
   for (const o of all) o.visible = true
   renderer.compile(scene, camera)
+  renderer.compile(network, camera)
   all.forEach((o, i) => (o.visible = was[i]))
   scene.remove(g.group, g.core, p.mesh, p.orbit, ...p.moons)
   kept.push(g, p) // their materials stay alive, so the programs they share are never thrown away
@@ -336,7 +386,7 @@ function spriteGeometry() {
 }
 function makeSprites() {
   sprites = new THREE.Points(spriteGeometry(), new THREE.ShaderMaterial({
-    ...add, uniforms: { uPx, uRatio },
+    ...contrast, uniforms: { uPx, uRatio, ...surfaceUniforms },
     // kinds: 1 star (core, halo, spikes) · 2 soft point · 3 glow (softer) · 4 hot point · 5 city halo
     vertexShader: `attribute vec4 aCol; attribute vec3 aMisc; uniform float uPx, uRatio; varying vec4 vCol; varying float vKind;
       void main() {
@@ -348,7 +398,7 @@ function makeSprites() {
         gl_PointSize = clamp(s, 1., 220.);
         vCol = vec4(pow(aCol.rgb, vec3(2.2)), aCol.a); vKind = aMisc.z;
       }`,
-    fragmentShader: `varying vec4 vCol; varying float vKind;
+    fragmentShader: `${SURFACE} varying vec4 vCol; varying float vKind;
       void main() {
         vec2 q = gl_PointCoord - .5; float d = length(q) * 2.; if (d > 1.) discard;
         float m;
@@ -359,10 +409,16 @@ function makeSprites() {
         else if (vKind < 2.5) m = pow(1. - d, 1.8);
         else if (vKind < 3.5 || vKind > 4.5) m = pow(1. - d, 2.4) * .9;
         else m = smoothstep(.34, 0., d) * 2.6 + pow(1. - d, 2.) * .6;
-        gl_FragColor = vec4(vCol.rgb * vCol.a * m, 1.);
+        // Premultiplied blending with zero alpha keeps stars additive.
+        float bright = vKind > 3.5 ? surfaceBrightness() : 0.;
+        float footprint = vKind > 4.5 ? .52 * exp(-4.5*d*d) : .74 * exp(-4.5*d*d);
+        float shade = bright * footprint * smoothstep(0., .30, vCol.a);
+        vec3 tint = mix(vCol.rgb, pow(vCol.rgb,vec3(1.65)),bright);
+        gl_FragColor = vec4(tint * vCol.a * m * (1. - .63 * bright), shade);
       }`,
   }))
   sprites.frustumCulled = false
+  sprites.renderOrder = 1
   scene.add(sprites)
 }
 export function spriteBuf(n) {
@@ -551,6 +607,8 @@ void main() {
     col = mix(col, night + alb * sunlight * diffuse * day * 1.4, uDeep);
   }
   col += spec * pow(max(dot(N,normalize(uL+V)),0.),70.) * 1.4 * day;
+  // Ease down reflected light in low orbit, preserving the atmosphere and emission.
+  col *= 1. - .20 * uDeep;
   col += uAtm * density * pow(1. - ndv,3.) * (day + .16 + uDeep * .45);
   gl_FragColor = vec4((col + emission) * uDim, uOpacity);
 }`
@@ -747,7 +805,7 @@ function makeTrails() {
       }`,
   }))
   trails = new THREE.Mesh(trailGeometry(64), new THREE.ShaderMaterial({
-    ...add, side: THREE.DoubleSide, uniforms: { uTime },
+    ...contrast, side: THREE.DoubleSide, uniforms: { uTime, ...surfaceUniforms },
     vertexShader: `
       uniform float uTime;
       attribute vec3 aStart, aEnd;
@@ -763,29 +821,37 @@ function makeTrails() {
         float arch = sin(3.14159 * t);
         float wave = sin(phase + t * 3. + uTime * .7);
         vec3 p = n * (radius + arch * (.002 + branch * .009));
-        p += side * (.007 * height + arch * (.006 * sin(phase) + branch * .008 * wave));
+        p += side * (mix(.014,.007,branch) * height + arch * (.006 * sin(phase) + branch * .008 * wave));
         // The luminous base of the curtain follows the calls, its upper fringe sways.
         p += branch * height * (.052 * n + .029 * side) * (1. + .18 * wave);
         vUV = vec2(t, height); vStyle = aPath.yzw;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.);
       }`,
-    fragmentShader: `
+    fragmentShader: `${SURFACE}
       uniform float uTime;
       varying vec2 vUV; varying vec3 vStyle;
       void main() {
         float x = vUV.x, h = vUV.y, d = abs(h), phase = vStyle.y;
         float pulse = pow(.5 + .5 * cos(x * 5. - uTime * 2.4 + phase), 8.);
-        vec3 glow = vec3(.48,.69,1.) * (exp(-d * 6.) + .16 * (1. - d)) * (.5 + .65 * pulse);
+        float bright = surfaceBrightness();
+        float shade = .79 * bright * exp(-5.6*d*d);
+        float width = clamp(.64 * fwidth(h), .10, .38);
+        float core = exp(-d*d / (width*width));
+        float haze = .13 * exp(-d*d * 9.);
+        vec3 tint = mix(vec3(.48,.69,1.), vec3(.025,.32,1.), bright);
+        vec3 glow = tint * (core + haze) * (.57 + .64 * pulse);
         if (vStyle.x > .5) {
           float rays = .72 + .18 * sin(x * 47. + phase + uTime) + .1 * sin(x * 93. - uTime);
-          vec3 tint = mix(vec3(.035,1.,.68), vec3(.48,.18,1.), smoothstep(-.15,.72,h));
+          shade = 0.;
+          tint = mix(vec3(.035,1.,.68), vec3(.48,.18,1.), smoothstep(-.15,.72,h));
           glow = .62 * tint * rays * (exp(-d * 18.) + .51 * pow(1. - d, 2.)) * (.88 + pulse);
         }
-        gl_FragColor = vec4(glow * vStyle.z, 1.);
+        gl_FragColor = vec4(glow * vStyle.z, shade * min(1.,vStyle.z));
       }`,
   }))
   trails.frustumCulled = false
-  scene.add(atmosphere, trails)
+  scene.add(atmosphere)
+  network.add(trails)
 }
 function trailGeometry(count) {
   const g = new THREE.InstancedBufferGeometry().copy(new THREE.PlaneGeometry(1, 1, 16, 1))
@@ -824,7 +890,7 @@ function stepTrails(s) {
 
 // Each short street joins two points on the globe. Expand it in view space
 // so even a subpixel road has a soft edge, with a brighter window at its end.
-let streets
+let streets, streetShade
 function streetGeometry(count) {
   const g = new THREE.InstancedBufferGeometry().copy(new THREE.PlaneGeometry(1, 1))
   const ib = new THREE.InstancedInterleavedBuffer(new Float32Array(count * 16), 16)
@@ -837,13 +903,12 @@ function streetGeometry(count) {
 }
 function makeStreets() {
   streets = new THREE.Mesh(streetGeometry(512), new THREE.ShaderMaterial({
-    ...add, uniforms: { uPx, uRatio, uL: { value: light } },
+    ...contrast, uniforms: { uPx, uRatio, ...surfaceUniforms },
     vertexShader: `
       attribute vec3 aStart, aEnd;
       attribute vec4 aTiming, aColor;
       attribute vec2 aAge;
       uniform float uPx, uRatio;
-      uniform vec3 uL;
       varying vec3 vRoad;
       varying vec4 vTiming, vColor;
       varying vec2 vAge;
@@ -857,14 +922,12 @@ function makeStreets() {
         vec2 pad = (uv - .5) * 6.;
         p.xy += (dir * pad.x + vec2(-dir.y,dir.x) * pad.y) * (-p.z * px);
         gl_Position = projectionMatrix * p;
-        vec3 normal = normalize(mat3(modelMatrix) * aEnd);
-        float day = smoothstep(-.12,.64,dot(normal,uL));
         vRoad = vec3(uv.x * span + pad.x, pad.y, span);
         vTiming = aTiming;
         vAge = aAge;
-        vColor = vec4(pow(aColor.rgb,vec3(2.2)), aColor.a * mix(1.3,.55,day));
+        vColor = vec4(pow(aColor.rgb,vec3(2.2)), aColor.a);
       }`,
-    fragmentShader: `
+    fragmentShader: `${SURFACE}
       varying vec3 vRoad;
       varying vec4 vTiming, vColor;
       varying vec2 vAge;
@@ -880,6 +943,14 @@ function makeStreets() {
         float settle = smoothstep(0.,.32,wave);
         float flash = settle * (1. - smoothstep(.32,.64,wave));
         float lit = max(smoothstep(0.,.27,age - arrival),settle);
+        float bright = surfaceBrightness();
+        float visible = lit * smoothstep(.08,1.3,span);
+        #ifdef STREET_SHADE
+        vec2 offset = vec2(x - clamp(x,0.,span),y);
+        float shadow = exp(-.36 * dot(offset,offset));
+        float shade = bright * .32 * shadow * visible * min(1.,vColor.a);
+        gl_FragColor = vec4(vec3(.012,.022,.042) * shade, shade);
+        #else
         float clock = age - arrival * .81;
         float pulse = pow(.5 + .5 * sin(clock * (1.9 + phase * .2) + phase + .9*sin(clock*1.13)), 6.);
         float flicker = .5 + .5 * sin(age * (2. + brightness) + brightness * 74.);
@@ -887,15 +958,26 @@ function makeStreets() {
         float d = length(vec2(x - span, y));
         float windowLight = exp(-2.4*d*d) + .13 * exp(-.5*d*d);
         vec3 gold = vec3(1.,.48,.12);
-        vec3 tint = mix(gold, vColor.rgb, settle * (.56 + .44*flash));
+        vec3 tint = mix(gold, vColor.rgb, settle * mix(.56 + .44*flash, .92 + .08*flash, bright));
         float power = mix(.7 + .95*pulse + .27*flicker, .64 + 1.9*flash, settle);
         float intensity = (.12 + .32 * brightness) * road + 2.2 * brightness * windowLight;
-        intensity *= lit * power * smoothstep(.08,1.3,span);
-        gl_FragColor = vec4(tint * intensity * vColor.a, 1.);
+        tint = mix(tint, pow(tint,vec3(1.45)), bright);
+        gl_FragColor = vec4(tint * intensity * visible * power * vColor.a * mix(1.3,1.,bright), 0.);
+        #endif
       }`,
   }))
   streets.frustumCulled = false
-  scene.add(streets)
+  // Draw every footprint before any lights so overlapping shadows at
+  // junctions cannot cover neighboring windows. Share the instance data.
+  const { uniforms, vertexShader, fragmentShader } = streets.material
+  streetShade = new THREE.Mesh(streets.geometry, new THREE.ShaderMaterial({
+    ...contrast, uniforms, vertexShader, fragmentShader, defines: { STREET_SHADE: 1 },
+  }))
+  streetShade.frustumCulled = false
+  streetShade.renderOrder = -2
+  streets.add(streetShade)
+  streets.renderOrder = -1
+  network.add(streets)
 }
 function stepStreets(s) {
   const count = s.cities.reduce((n, c) => n + c.city.streets.length, 0)
@@ -906,7 +988,7 @@ function stepStreets(s) {
   streets.scale.setScalar(s.scale)
   if (streets.geometry.attributes.aStart.count < count) {
     streets.geometry.dispose()
-    streets.geometry = streetGeometry(count * 2)
+    streets.geometry = streetShade.geometry = streetGeometry(count * 2)
   }
   const ib = streets.geometry.attributes.aStart.data
   let i = 0
@@ -933,5 +1015,8 @@ export function render(s) {
   sprites.geometry.setDrawRange(0, s.nSprite); sprites.visible = s.nSprite > 0
   ib.clearUpdateRanges(); ib.addUpdateRange(0, s.nSprite * 10); ib.needsUpdate = true
   stepPlanets(s); stepSun(s); stepTrails(s); stepStreets(s)
+  networkPass.enabled = !!s.focusP
+  const layer = networkPass.enabled ? network : scene
+  if (sprites.parent !== layer) layer.add(sprites)
   composer.render(s.dt)
 }
