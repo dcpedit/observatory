@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { labelOrder, labelSide } from '../companion/space/labels.js'
+import { labelOrder, labelSide, clearSlot } from '../companion/space/labels.js'
 
 const order = level => labelOrder(level, o => o.priority ?? 3, o => !!o.retained)
 
@@ -25,4 +25,11 @@ test('only nearby objects can spill into a free opposite column', () => {
   assert.equal(labelSide(0, -200, 1000, [0, 2]), 0)
   assert.equal(labelSide(0, -100, 1000, [1, 2]), 0)
   assert.equal(labelSide(0, -100, 1000, [0, 0]), 0)
+})
+
+test('captions clear active reticles and yield when the column is full', () => {
+  const reserved = [[40, 160], [200, 270]]
+  assert.equal(clearSlot(125, 25, 300, reserved), 160)
+  assert.equal(clearSlot(172, 25, 300, reserved), 172)
+  assert.equal(clearSlot(125, 25, 300, [...reserved, [0, 70], [150, 310]]), null)
 })

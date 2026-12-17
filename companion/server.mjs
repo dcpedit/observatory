@@ -500,14 +500,14 @@ function startDemo() {
       appId: `local_demo-${i}-${j}`,
       title: `${pick(verbs)} ${pick(nouns)}`,
       ranAt: now - i * 3_600_000 - j * 1_800_000 * rnd(),
-      status: j === 0 && i < 4 ? (i === 2 ? 'waiting' : 'running') : 'done',
+      status: i === 1 && j < 3 ? 'running' : j === 0 && i < 4 ? (i === 2 ? 'waiting' : 'running') : 'done',
     })),
   }))
   state = { projects, at: now }
+  const running = projects.flatMap(p => p.sessions).filter(s => s.status === 'running')
   const tools = ['Read', 'Edit', 'Bash', 'Grep', 'Write', 'WebSearch']
   setInterval(() => {
-    const p = projects[Math.floor(rnd() * 4)]
-    const e = { appId: p.sessions[0].appId, kind: 'tool', label: pick(tools), at: Date.now() }
+    const e = { appId: pick(running).appId, kind: 'tool', label: pick(tools), at: Date.now() }
     recent.push(e)
     if (recent.length > 40) recent.shift()
     send('activity', e)

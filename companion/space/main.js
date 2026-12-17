@@ -3,7 +3,8 @@
 import { orbitSweep, worldFor, fractureStrength, callSites, PLANET_R } from './world.js'
 import { frameProjects, overviewPitch, overviewYaw, galaxyFor, galaxyPitch, sessionSites } from './galaxy.js'
 import { CAPTION_AT, finalReply, finaleTime } from './completion.js'
-import { labelOrder, labelSide } from './labels.js'
+import { labelOrder, labelSide, clearSlot, drawCaption, drawLeader } from './labels.js'
+import { track, signal, brackets } from './reticles.js'
 import { cityAt, settlement } from './city.js'
 import { timeline } from './replay.js'
 import * as scene from './scene.js'
@@ -104,14 +105,17 @@ function layout(projects) {
     }
   overviewDist = frameProjects(cs, W && H ? W / H : 1)
   // one already on screen starts from where it is and drifts to its new place; a new one grows where it belongs
-  cs.forEach((c, i) => { const old = was.get(c.project.path); c.center = (old?.center ?? c.home).slice(); c.h = old?.h || 0; c.hc = old?.hc; c.grow = old ? old.grow : 0; c.wait = old ? 0 : was.size ? 0 : i * .03 })
+  cs.forEach((c, i) => { const old = was.get(c.project.path); c.center = (old?.center ?? c.home).slice(); c.tracker = old?.tracker; c.signalAt = old?.signalAt; c.boostAt = old?.boostAt; c.grow = old ? old.grow : 0; c.wait = old ? 0 : was.size ? 0 : i * .03 })
   return cs
 }
 
+let largestProject = 1
 function build(projects) {
   const before = byId, first = !before.size
   clusters = layout(projects); sessions = []; byId = new Map()
-  for (const c of clusters) {
+  largestProject = Math.max(1, ...clusters.map(c => c.project.sessions.length))
+  for (const [i, c] of clusters.entries()) {
+    c.rank = i
     // Sessions wind out from the middle of their project, newest first: anything at work, then the
     // most recent, then older and older along the spiral, each smaller and fainter than the last.
     const order = c.sessions.slice().sort((a, b) => (b.status !== 'done') - (a.status !== 'done') || (a.status !== 'done' ? (a.appId < b.appId ? -1 : 1) : b.ranAt - a.ranAt)) // those at work keep a fixed order among themselves: two busy sessions do not trade places with every update
@@ -752,9 +756,32 @@ function captionText(o, latest) {
   return [prefix + toolName(o.name), o.label || taskStatus(o), taskStatus(o) === 'error' ? STATUS_CSS.error : CAT_CSS[o.cat]]
 }
 
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)')
+function captionStyle(c) {
+  const o = c.o, selected = o === focus
+  const waiting = level === 0 ? !!o.waiting : level === 1 && o.session.status === 'waiting'
+  const running = level === 0 ? !!o.running : level === 1 ? o.session.status === 'running'
+    : level === 2 ? promptLive(o) : o !== thought.live && taskStatus(o) === 'running'
+  const color = waiting ? STATUS_CSS.waiting : running ? STATUS_CSS.running
+    : selected || o === hover ? '#86dcff' : c.text[2]
+  // Numbers follow the project and session lists, then the prompt chronology.
+  const number = level < 2 ? o.rank + 1 : prompts.length - o.k
+  const code = level < 3 ? 'GSP'[level] + '-' + String(number).padStart(2, '0') : ''
+  const age = level === 0 && o.project.lastAt ? ago(Date.now() - o.project.lastAt) : ''
+  const volume = level === 0 ? o.project.sessions.length / largestProject : 0
+  let detail = ''
+  if (selected) {
+    if (level === 0) detail = `Running ${o.running} · Waiting ${o.waiting}`
+    else if (level === 1) detail = o.session.ranAt ? new Date(o.session.ranAt).toLocaleDateString() + ' · ' + hms(o.session.ranAt) : 'No recorded run'
+    else if (level === 2) detail = (o.at ? hms(o.at) + ' · ' : '') + (o.reply && !running ? did(o) : plural(o.failed || 0, 'failure'))
+    else detail = [o.cat, taskStatus(o), o.startedAt && !replay ? took(o) : ''].filter(Boolean).join(' · ')
+  }
+  return { selected, code, detail, volume, age, color, running, waiting }
+}
+
 function mapLabels(objects, latest = null) {
-  const width = Math.min(218, Math.floor(W * .27)), height = 38, gap = height + 12
-  const inset = Math.min(36, Math.round(W * .035)), top = 9 + height / 2, bottom = H - 29 - height / 2
+  const width = Math.min(218, Math.floor(W * .27)), height = 38, gap = height + 14
+  const inset = Math.min(36, Math.round(W * .035)), top = 3 + gap / 2, bottom = H - 23 - gap / 2
   const capacity = Math.max(1, Math.min(5, 1 + Math.floor((bottom - top) / gap)))
   const columns = [[], []]
   const inside = o => o?.scr && o.grow > .1 && o.scr[0] > 0 && o.scr[0] < W && o.scr[1] > 0 && o.scr[1] < H - 21
@@ -766,6 +793,15 @@ function mapLabels(objects, latest = null) {
   const priority = o => o === pinnedCall ? -2 : o === capital ? -1 : o === hover ? 0 : o === focus ? 1 : busy(o) ? 2 : 3
   const order = labelOrder(level, priority, o => !!captions.get(keyOf(o))?.base)
   const visible = objects.filter(o => pinned(o) || inside(o)).sort(order)
+  const zones = [[], []]
+  if (level < 3) for (const o of visible) {
+    if (!busy(o)) continue
+    const [x, y] = o.scr
+    const radius = level === 0 ? Math.max(23, o.scrR) + 9 : o.px + 10
+    const clearance = radius + gap / 2
+    if (x - radius < inset + width) zones[0].push([y - clearance, y + clearance])
+    if (x + radius > W - inset - width) zones[1].push([y - clearance, y + clearance])
+  }
   for (const c of captions.values()) c.wanted = false
   for (const o of visible) {
     const key = keyOf(o), old = captions.get(key), attached = inside(o)
@@ -784,7 +820,7 @@ function mapLabels(objects, latest = null) {
     const column = columns[side]
     // Keep the body itself accessible when it passes under a caption column.
     const under = Math.min(x, W - x) < inset + width + 12
-    if (under && priority(o) > 1 && level !== 3) continue
+    if (under && priority(o) > 2 && level !== 3) continue
     if (old && old.side !== side && old.alpha > .05) continue
     if (column.length >= capacity || (base && remaining[side] <= 0)) continue
     remaining[side] = Math.min(remaining[side] - Number(base), capacity - column.length - 1)
@@ -793,7 +829,7 @@ function mapLabels(objects, latest = null) {
     Object.assign(c, { o, side, base, targetY, wanted: true, point, attached, text: captionText(o, latest) })
     captions.set(key, c); column.push(c)
   }
-  for (const column of columns) {
+  for (const [side, column] of columns.entries()) {
     // Pack regular captions first. Leave a free spot so a hover does not
     // displace an entire column, especially while the pointer is on a caption.
     const base = column.filter(c => c.base).sort((a, b) => a.targetY - b.targetY)
@@ -813,6 +849,17 @@ function mapLabels(objects, latest = null) {
         c.goal = free.sort((a, b) => Math.abs(a - target) - Math.abs(b - target))[0] ?? top
         occupied.push(c.goal)
       }
+    }
+    // The column is in priority order. Give active labels first choice of clear space.
+    const reserved = zones[side]
+    const crowded = reserved.length > 0
+    for (const c of column) {
+      if (crowded) {
+        const slot = clearSlot(c.goal, top, bottom, reserved)
+        if (slot === null && priority(c.o) > 1) c.wanted = false
+        c.goal = slot ?? c.goal
+        if (c.wanted) reserved.push([c.goal - gap, c.goal + gap])
+      }
       c.y = lerp(c.y ?? c.goal, c.goal, 1 - Math.exp(-frameDt * 11))
     }
   }
@@ -828,54 +875,20 @@ function mapLabels(objects, latest = null) {
     if (!on && c.alpha < .012) { captions.delete(key); continue }
     const opacity = layerAlpha * c.alpha * smooth(c.o.grow * 2)
     if (opacity < .01) continue
-    const [x, y] = c.point, dir = c.side ? 1 : -1
     const left = c.side ? W - inset - width : inset, edge = c.side ? left : left + width
-    drawn.push({ c, left, edge, opacity })
-    if (!c.attached) continue
-    const tint = c.text[2]
-    const bend = Math.min(Math.abs(edge - x) * .6, Math.abs(c.y - y) + 10)
-    ctx.globalAlpha = opacity * (.46 + .37 * c.accent)
-    ctx.strokeStyle = tint; ctx.lineWidth = 1
-    ctx.beginPath(); ctx.moveTo(x, y)
-    if ((edge - x) * dir > 0) ctx.lineTo(x + dir * bend, c.y)
-    else ctx.lineTo(edge - dir * 12, y)
-    ctx.lineTo(edge, c.y); ctx.stroke()
-    ctx.fillStyle = tint; ctx.beginPath(); ctx.arc(x, y, 2, 0, 2 * Math.PI); ctx.fill()
+    const pulse = reduceMotion.matches || replay ? -1 : (performance.now() - (c.o.signalAt ?? -Infinity)) / 620
+    const item = { c, left, edge, opacity, pulse, ...captionStyle(c) }
+    drawn.push(item)
+    if (c.attached) drawLeader(ctx, item)
   }
-  // Draw text over all the lines. Clip by measured width, including wide glyphs.
-  const fit = text => {
-    text = text.trim().replace(/\s+/g, ' ')
-    if (ctx.measureText(text).width <= width - 22) return text
-    let lo = 0, hi = text.length
-    while (hi - lo > 1) {
-      const mid = Math.floor((lo + hi) / 2)
-      if (ctx.measureText(text.slice(0, mid) + '…').width <= width - 22) lo = mid
-      else hi = mid
-    }
-    return text.slice(0, lo) + '…'
-  }
-  ctx.textBaseline = 'middle'
-  for (const { c, left, edge, opacity } of drawn) {
-    const [title, info, tint] = c.text
-    ctx.globalAlpha = opacity
-    ctx.fillStyle = 'rgba(4,10,25,.84)'
-    ctx.beginPath(); ctx.roundRect(left, c.y - height / 2, width, height, 4); ctx.fill()
-    ctx.fillStyle = tint; ctx.fillRect(edge - 1, c.y - 12, 2, 24)
-    ctx.fillStyle = `rgb(${220 + 35 * c.accent}, ${232 + 23 * c.accent}, 255)`; ctx.font = F(11)
-    ctx.fillText(fit(title), left + 10, c.y - 7)
-    ctx.fillStyle = tint; ctx.font = F(10)
-    ctx.fillText(fit(info), left + 10, c.y + 8)
-    if (c.wanted && c.o !== thought.live && opacity > .3) labelRects.push({ x: left, y: c.y - height / 2, w: width, h: height, hit: c.o })
+  // Draw all plates above all leaders. Keep the hit area in sync with expanded telemetry.
+  for (const item of drawn) {
+    const { c, left, opacity, selected } = item
+    const h = selected ? height + 13 : height
+    drawCaption(ctx, item, width, h, F, reduceMotion.matches)
+    if (c.wanted && c.o !== thought.live && opacity > .3) labelRects.push({ x: left, y: c.y - h / 2, w: width, h, hit: c.o })
   }
   ctx.globalAlpha = 1
-}
-// A ring that says something is so (running, failed, selected) eases in when that becomes true and
-// eases out when it stops being true: it closes in to its place, and widens as it fades away.
-function halo(n, key, on, color, base, w = 1, strength = .9) {
-  const h = (n[key] = lerp(n[key] || 0, on ? 1 : 0, 1 - Math.exp(-frameDt * (on ? 6 : 3))))
-  if (on) n[key + 'c'] = color
-  if (h < .02 || !n.scr) return
-  ringAt(n.scr, base + (1 - h) * (on ? 8 : 14), n[key + 'c'] || color, strength * h * Math.min(1, n.grow ?? 1), w)
 }
 // Reticles. What a click has marked wears a gunsight: a broken ring with a tick through each gap that
 // stops well short of the middle, and two finer broken rings turning round it, one each way. It
@@ -895,6 +908,13 @@ function reticles(now) {
     if (!f && !h && m.f < .02 && m.h < .02) { marks.delete(o); continue }
     if (!o.scr) continue
     const [x, y] = o.scr, R = o.type === 'cluster' ? Math.max(22, o.scrR * .95) : Math.max(11, (o.px || 0) + 7)
+    // Active objects already carry motion. Place the selection outside their status marks.
+    if (o.tracker || reduceMotion.matches) {
+      ctx.save(); ctx.translate(x, y)
+      brackets(ctx, R + (o.type === 'cluster' ? 15 : 8), '#98e3ff', Math.max(m.f, m.h * .62))
+      ctx.restore()
+      continue
+    }
     if (o.type === 'task') {
       if (level === 3) ringAt(o.scr, R + (1 - m.f) * 2, CAT[o.cat], Math.max(m.f, m.h * .68), 1.2)
       continue
@@ -931,43 +951,44 @@ function drawHud(now) {
     if (r.node.scr) ringAt(r.node.scr, r.node.px + 4 + t * 34, r.color, Math.min(1, t * 7) * (1 - t) * .7)
   }
 
-  reticles(now) // under the labels, so a name is never struck through by its own ring
-
+  const still = reduceMotion.matches
   if (level === 0) {
-    // a project with a session at work, or one waiting on you, wears a ring in that colour
-    for (const c of clusters) {
-      const on = c.running + c.waiting > 0
-      if (on) c.hc = c.waiting ? STATUS.waiting : STATUS.running
-      const h = (c.h = lerp(c.h || 0, on ? 1 : 0, 1 - Math.exp(-frameDt * (on ? 4 : 2.2))))
-      if (!c.scr || h < .02) continue
-      const g = Math.min(1, c.grow) * h
-      const r = c.scrR * .95 * swell(c.grow) + (1 - h) * (on ? 10 : 18) + (c.running ? Math.sin(now / 420 + c.seed) * 1.5 : 0) // it breathes only while something runs
-      ringAt(c.scr, r, c.hc, .54 * g, 1)
-    }
-    mapLabels(clusters)
+    for (const c of clusters) track(ctx, c, level, now, c.running, c.waiting, false, false, still)
   } else if (level === 1) {
-    for (const n of focusC.nodes) halo(n, 'h', n.session.status !== 'done', STATUS[n.session.status], n.px + 3.5, 1, .8)
-    mapLabels(focusC.nodes)
+    for (const n of focusC.nodes) {
+      const status = n.session.status
+      track(ctx, n, level, now, Number(status === 'running'), status === 'waiting', false, false, still)
+    }
   } else if (level === 2) {
-    for (const p of prompts) halo(p, 'h', promptLive(p), STATUS.running, p.px + 3.5, 1, .85 * (1 - deep))
-    mapLabels(prompts)
+    for (const p of prompts) {
+      const live = promptLive(p)
+      track(ctx, p, level, now, Number(live), false, !live && p.failed && !p.reply, live && !p.running, still, 1 - deep)
+    }
   } else {
+    for (const call of chain) {
+      if (replay && call.cue > replay.time) continue
+      const st = taskStatus(call)
+      track(ctx, call, level, now, Number(st === 'running'), false, st === 'error', false, still || !!replay && !replay.playing, deep)
+    }
+    if (thought.live) track(ctx, thought.live, level, now, 1, false, false, true, still, deep)
+  }
+  reticles(now) // selection and hover sit outside the activity marks, under the labels
+
+  if (level === 0) mapLabels(clusters)
+  else if (level === 1) mapLabels(focusC.nodes)
+  else if (level === 2) mapLabels(prompts)
+  else {
     const latest = replay ? chain[replay.count - 1] : chain.find(t => !t.up && t.k === 0)
     const primary = focus || (latest === focusP.reply && focusP.finale < CAPTION_AT ? null : latest)
     const shown = primary ? [primary] : []
     if (focusP.reply && focusP.finale >= CAPTION_AT && focusP.reply !== primary) shown.push(focusP.reply)
     if (hover && !shown.includes(hover)) shown.push(hover)
-    for (const call of chain) {
-      const st = taskStatus(call)
-      halo(call, 'h', st === 'running', CAT[call.cat], call.px + 5)
-      halo(call, 'he', st === 'error', STATUS.error, call.px + 3)
-    }
     if (thought.live) shown.push(thought.live)
     mapLabels(deep > .78 ? shown : [], latest)
   }
 
   // key: what the colours on this layer mean
-  const key = level === 3 ? [['read', CAT_CSS.read], ['write', CAT_CSS.write], ['shell', CAT_CSS.shell], ['agent', CAT_CSS.agent], ['web', CAT_CSS.web], ['mcp', CAT_CSS.mcp], ['other', CAT_CSS.other], ['note', '#ffe7c5'], ['complete', GOLD], ['failed', STATUS_CSS.error], ['○ running', ''], ['· auroras show agent calls', '']]
+  const key = level === 3 ? [['read', CAT_CSS.read], ['write', CAT_CSS.write], ['shell', CAT_CSS.shell], ['agent', CAT_CSS.agent], ['web', CAT_CSS.web], ['mcp', CAT_CSS.mcp], ['other', CAT_CSS.other], ['note', '#ffe7c5'], ['complete', GOLD], ['failed', STATUS_CSS.error], ['running', STATUS_CSS.running], ['· auroras show agent calls', '']]
     : level === 2 ? [['being worked on', STATUS_CSS.running], ['complete', GOLD], ['fracture · failed call', STATUS_CSS.error], ['· newest prompts orbit closest', '']]
     : [['running', STATUS_CSS.running], ['needs you', STATUS_CSS.waiting], [level === 0 ? '· one galaxy per project' : '· one star per session', '']]
   ctx.font = F(9); ctx.textBaseline = 'middle'
@@ -988,7 +1009,63 @@ const press = (r, key, fn) => { r.dataset.k = key; rowActs.set(key, fn) }
 for (const id of ['term', 'list']) $(id).addEventListener('pointerdown', e => { const r = e.target.closest('[data-k]'); if (r) rowActs.get(r.dataset.k)?.() })
 const hms = at => new Date(at).toTimeString().slice(0, 8)
 const GLYPH = { running: '▶', done: '✓', error: '✗', stopped: '▪', waiting: '◆' }
-function tab(i, text, on, color) { const t = $(`t${i}`); t.textContent = text; t.classList.toggle('on', !!on); t.style.setProperty('--c', color || '') }
+const instruments = {
+  running: 'M1 12h5l4-9 4 18 4-9h5',
+  waiting: 'M12 1 23 12 12 23 1 12Z M12 7v6m0 3v1',
+  projects: 'M2 2h8v8H2z M14 2h8v8h-8z M2 14h8v8H2z M14 14h8v8h-8z',
+  sessions: 'M12 2 23 8 12 14 1 8Z M2 12l10 6 10-6 M2 16l10 6 10-6',
+  active: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M12 6v6l5 3',
+  prompts: 'M2 3h20v14H9l-6 5V3 M7 8l3 3-3 3 M13 14h4',
+  calls: 'M8 5 1 12l7 7 M16 5l7 7-7 7 M14 3l-4 18',
+  failed: 'M12 2 23 21H1Z M12 9v5m0 3v1',
+  agents: 'M9 2h6v6H9z M2 16h6v6H2z M16 16h6v6h-6z M12 8v4H5v4 M12 12h7v4',
+}
+function tab(i, kind, value) {
+  const t = $('t' + i)
+  if (t.dataset.kind !== kind) {
+    t.dataset.kind = kind
+    const label = { waiting: 'needs you', active: 'last active', calls: 'tool calls' }[kind] || kind
+    const color = { running: 'run', waiting: 'wait', failed: 'err', agents: 'agent' }[kind]
+    t.style.setProperty('--c', color ? 'var(--' + color + ')' : '')
+    t.classList.toggle('alert', !!color)
+    // Only fixed instrument paths and labels go into the markup.
+    t.innerHTML = `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="${instruments[kind]}"/></svg><span>${label.toUpperCase()}<strong></strong></span>`
+  }
+  t.classList.toggle('zero', value === 0)
+  const number = t.querySelector('strong'), display = String(value).padStart(2, '0')
+  if (number.textContent !== display) number.textContent = display
+}
+
+// Each session appears once, on the day it last ran. Use local calendar days across DST.
+function activityPlot(nodes) {
+  const days = Array(30).fill(0), now = new Date()
+  const day = d => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000
+  const start = day(now) - 29
+  for (const n of nodes) {
+    const i = day(new Date(n.session.ranAt)) - start
+    if (i >= 0 && i < days.length) days[i]++
+  }
+  const max = Math.max(1, ...days)
+  plot('LAST RUN', '30 DAYS', days.map((count, i) => {
+    const bar = el(count ? '' : 'empty', '')
+    bar.style.height = 100 * count / max + '%'
+    bar.title = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i - 29).toLocaleDateString() + ' · ' + plural(count, 'session')
+    return bar
+  }))
+}
+
+function plot(label, unit, bars) {
+  const header = $('plot-label'), graph = $('bars')
+  if (header.firstChild?.textContent !== label || header.lastChild?.textContent !== unit) {
+    const b = document.createElement('b')
+    b.textContent = unit
+    header.replaceChildren(label, b)
+  }
+  graph.classList.toggle('mix', label === 'TOOL MIX')
+  const box = document.createElement('div')
+  box.append(...bars)
+  if (box.innerHTML !== graph.innerHTML) graph.replaceChildren(...box.childNodes)
+}
 
 // the strip of sessions at work: those waiting on you first, then those running
 function drawActive() {
@@ -1078,27 +1155,43 @@ function drawPanels() {
       } else if (withOut.has(t.id) && t.output) for (const line of t.output.split('\n').slice(0, 2)) term.append(row(`out${s === 'error' ? ' bad' : ''}`, el('', line)))
     }
   }
-  const tally = all => Object.keys(CAT).map(c => [c, all.filter(t => (t.cat ??= catOf(t.name)) === c).length]).filter(x => x[1]).map(([c, n]) => { const s = el('', ''); s.append(el(c, c), ` ${n}`); return s })
+  const tally = all => {
+    const counts = Object.keys(CAT).map(c => [c, all.filter(t => (t.cat ??= catOf(t.name)) === c).length]).filter(x => x[1])
+    const tools = counts.filter(([c]) => c !== 'reply' && c !== 'agent')
+    plot('TOOL MIX', tools.length ? 'BY TYPE' : 'NO CALLS', tools.map(([c, n]) => {
+      const bar = el(c, '')
+      bar.style.flex = n
+      bar.style.background = 'currentColor'
+      bar.title = c + ' · ' + n
+      return bar
+    }))
+    return counts.map(([c, n]) => { const s = el('', ''); s.append(el(c, c), ` ${n}`); return s })
+  }
   let foot = []
   if (level === 0) {
     const run = sessions.filter(n => n.session.status === 'running').length, wait = sessions.filter(n => n.session.status === 'waiting').length
-    tab(0, `● RUNNING ${run}`, run, STATUS_CSS.running); tab(1, `◆ NEEDS YOU ${wait}`, wait, STATUS_CSS.waiting); tab(2, `PROJECTS ${clusters.length}`, 1); tab(3, `SESSIONS ${sessions.length}`, 1)
-    text('h-term', '> activity ', el('', '# tool calls across every session'))
+    tab(0, 'running', run); tab(1, 'waiting', wait); tab(2, 'projects', clusters.length); tab(3, 'sessions', sessions.length)
+    activityPlot(sessions)
+    text('h-term', 'activity ', el('', '# tool calls across every session'))
     pingRows(() => true)
-    text('h-list', '> galaxies ', el('', '# projects, newest first'))
+    text('h-list', 'galaxies ', el('', '# projects, newest first'))
     for (const c of clusters.slice().sort((a, b) => b.project.lastAt - a.project.lastAt)) {
       const r = row('p', el('g', '●'), el('name', c.project.name), el('meta', plural(c.project.sessions.length, 'session')))
+      const volume = el('volume', '')
+      volume.style.setProperty('--fill', 100 * c.project.sessions.length / largestProject + '%')
+      volume.title = 'Sessions relative to the largest project (' + largestProject + ')'
       r.firstChild.style.color = `rgb(${css(c.tint)})`
       if (c.waiting) r.append(el('waiting', `◆ ${c.waiting}`)); if (c.running) r.append(el('running', `● ${c.running}`))
-      r.append(el('t', c.project.lastAt ? ago(Date.now() - c.project.lastAt) : 'new'))
+      r.append(volume, el('t', c.project.lastAt ? ago(Date.now() - c.project.lastAt) : 'new'))
       press(r, c.project.path, () => go(1, c)); list.append(r)
     }
   } else if (level === 1) {
     const c = focusC
-    tab(0, `● RUNNING ${c.running}`, c.running, STATUS_CSS.running); tab(1, `◆ NEEDS YOU ${c.waiting}`, c.waiting, STATUS_CSS.waiting); tab(2, `SESSIONS ${c.project.sessions.length}`, 1); tab(3, `ACTIVE ${c.project.lastAt ? ago(Date.now() - c.project.lastAt) : 'never'}`, 1)
-    text('h-term', `> activity --project ${c.project.name} `, el('', '# tool calls in this project'))
+    tab(0, 'running', c.running); tab(1, 'waiting', c.waiting); tab(2, 'sessions', c.project.sessions.length); tab(3, 'active', c.project.lastAt ? ago(Date.now() - c.project.lastAt) : 'never')
+    activityPlot(c.nodes)
+    text('h-term', `activity --project ${c.project.name} `, el('', '# tool calls in this project'))
     pingRows(f => byId.get(f.appId)?.cluster === c)
-    text('h-list', '> stars ', el('', '# sessions, newest first · click one for its prompts'))
+    text('h-list', 'stars ', el('', '# sessions, newest first · click one for its prompts'))
     for (const n of c.nodes) {
       const s = n.session
       const r = row('p', el(`g ${s.status}`, s.status === 'running' ? '●' : s.status === 'waiting' ? '◆' : '·'), el('name', s.title), el(`meta ${s.status}`, s.status === 'done' ? '' : s.status === 'waiting' ? 'needs you' : 'running'), el('t', ago(Date.now() - s.ranAt)))
@@ -1107,11 +1200,11 @@ function drawPanels() {
   } else if (level === 2) {
     const all = [...tasks.values()].sort((a, b) => a.startedAt - b.startedAt)
     const run = all.filter(t => taskStatus(t) === 'running').length, bad = all.filter(t => t.status === 'error').length
-    tab(0, `▶ RUNNING ${run}`, run, STATUS_CSS.running); tab(1, `PROMPTS ${prompts.length}`, 1); tab(2, `TOOL CALLS ${all.filter(t => t.kind !== 'agent' && catOf(t.name) !== 'reply').length}`, 1); tab(3, `✗ FAILED ${bad}`, bad, STATUS_CSS.error)
-    text('h-term', '> tasks --follow ', el('', '# every call in this session, as it happens'))
+    tab(0, 'running', run); tab(1, 'prompts', prompts.length); tab(2, 'calls', all.filter(t => t.kind !== 'agent' && catOf(t.name) !== 'reply').length); tab(3, 'failed', bad)
+    text('h-term', 'tasks --follow ', el('', '# every call in this session, as it happens'))
     if (!all.length) term.append(row('', el('t', watchState === 'missing' ? 'no transcript found for this session' : watchState === 'loading' ? 'reading the transcript…' : 'no tool calls in this session yet')))
     taskRows(all); foot = tally(all)
-    text('h-list', '> planets ', el('', '# prompts, newest first · click one for what it set off'))
+    text('h-list', 'planets ', el('', '# prompts, newest first · click one for what it set off'))
     for (const p of prompts.slice().reverse()) {
       const live = promptLive(p)
       const r = row('p', el(`g ${live ? 'running' : p.failed ? 'error' : 'done'}`, live ? '▶' : p.failed ? '✗' : '·'), el('name', p.text), el('meta', did(p)), el('t', hms(p.at)))
@@ -1122,12 +1215,12 @@ function drawPanels() {
     const visible = replay ? chain.slice(0, replay.count) : chain
     const st = visible.map(taskStatus), count = v => st.filter(x => x === v).length
     const agents = visible.filter(t => t.kind === 'agent'), calls = visible.filter(t => t.kind !== 'agent' && t.cat !== 'reply').length
-    tab(0, `▶ RUNNING ${count('running')}`, count('running'), STATUS_CSS.running); tab(1, `AGENTS ${agents.length}`, agents.length, CAT_CSS.agent); tab(2, `TOOL CALLS ${calls}`, 1); tab(3, `✗ FAILED ${count('error')}`, count('error'), STATUS_CSS.error)
-    text('h-term', replay ? '> replay ' : '> tasks --prompt ', el('', '# each call this prompt set off, its state and what it returned'))
+    tab(0, 'running', count('running')); tab(1, 'agents', agents.length); tab(2, 'calls', calls); tab(3, 'failed', count('error'))
+    text('h-term', replay ? 'replay ' : 'tasks --prompt ', el('', '# each call this prompt set off, its state and what it returned'))
     if (!chain.length) term.append(row('', el('t', thought.was ? 'nothing yet: Claude is still thinking' : 'nothing recorded for this prompt')))
     taskRows(visible); foot = tally(visible)
     if (thought.was) term.append(row('', el('t', hms(Date.now()).slice(0, 5) + '   '), el('g other', '…'), el('what', 'thinking')))
-    text('h-list', '> branches ', el('', '# main thread and agent calls'))
+    text('h-list', 'branches ', el('', '# main thread and agent calls'))
     const mine = visible.filter(t => t.kind !== 'agent' && !t.up && t.cat !== 'reply'), mineLive = mine.filter(t => taskStatus(t) === 'running').length
     list.append(row('', el(`g ${promptLive(focusP) ? 'running' : 'done'}`, '●'), el('name', 'main route'), el('meta', plural(mine.length, 'call')), el('running', mineLive ? `▶ ${mineLive}` : '')))
     for (const a of agents.slice().reverse()) {
@@ -1176,9 +1269,11 @@ function onState(s) {
 function onActivity(e) {
   feed.push({ at: e.at, appId: e.appId, tool: e.label || e.kind }); if (feed.length > 200) feed.shift()
   const n = byId.get(e.appId)
-  // one quiet ring per session every few seconds, however fast it is calling tools
-  const t = performance.now()
-  if (n && !e.replay && level === 1 && n.cluster === focusC && t - (n.pingAt || 0) > 4000) { n.pingAt = t; rings.push({ node: n, at: t, color: STATUS.running }) }
+  if (n && !e.replay && e.kind === 'tool') {
+    wake()
+    const now = performance.now()
+    signal(n, now); signal(n.cluster, now)
+  }
   if (level < 2) panels()
 }
 // the whole of a session, on zooming into it: its prompts unfurl from the centre, newest first
@@ -1207,6 +1302,11 @@ function onTask(d) {
   if (!old && d.item.name === 'Reply' && !d.item.parent) d.item.receivedAt = performance.now()
   if (old) Object.assign(old, d.item); else tasks.set(d.item.id, d.item)
   recount(d.item.prompt)
+  if (!old && d.item.kind === 'tool' && catOf(d.item.name) !== 'reply') {
+    const now = performance.now()
+    signal(d.item, now)
+    signal(prompts.find(p => p.id === d.item.prompt), now)
+  }
   // a new call in the prompt you are looking at grows into its chain
   if (!old && level === 3 && d.item.prompt === focusP.id) { stopReplay(); buildChain(false) }
   panels()
@@ -1231,19 +1331,24 @@ function onPrompt(d) {
 function connect() {
   const es = new EventSource(`/events?token=${TOKEN}`)
   es.addEventListener('open', () => { if (level >= 2) api('/watch', { appId: focusS.id }) })
-  es.addEventListener('state', m => { $('link').style.color = 'var(--run)'; onState(JSON.parse(m.data)) })
+  es.addEventListener('state', m => { $('link').textContent = DEMO ? 'DEMO' : 'LIVE'; $('link').style.color = 'var(--run)'; onState(JSON.parse(m.data)) })
   es.addEventListener('activity', m => onActivity(JSON.parse(m.data)))
   es.addEventListener('tasks', m => onTasks(JSON.parse(m.data)))
   es.addEventListener('task', m => onTask(JSON.parse(m.data)))
   es.addEventListener('prompt', m => onPrompt(JSON.parse(m.data)))
   es.addEventListener('busy', m => { const d = JSON.parse(m.data); if (focusS && d.appId === focusS.id) busy = !!d.busy })
   es.onerror = () => {
-    $('link').style.color = 'var(--wait)'
+    $('link').textContent = 'RETRYING'; $('link').style.color = 'var(--wait)'
     // a restarted server has a new token: pick it up with a fresh page
     if (es.readyState === EventSource.CLOSED) { es.close(); const retry = () => fetch('/health').then(r => r.ok ? location.reload() : setTimeout(retry, 3000)).catch(() => setTimeout(retry, 3000)); setTimeout(retry, 2000) }
   }
 }
-setInterval(() => { $('clock').textContent = new Date().toTimeString().slice(0, 8); for (const s of document.querySelectorAll('[data-since]')) s.textContent = `${took({ startedAt: +s.dataset.since })}…` }, 1000)
+function tickClock() {
+  $('clock').textContent = hms(Date.now())
+  for (const s of document.querySelectorAll('[data-since]')) s.textContent = `${took({ startedAt: +s.dataset.since })}…`
+}
+tickClock()
+setInterval(tickClock, 1000)
 if (DEMO) document.title = 'Session Map (demo)'
 resize(); build([]); chrome(); connect(); requestAnimationFrame(frame)
 window.__map = { go, jumpTo, mark, state: () => ({ level, focus, hover, clusters, sessions, prompts, chain, cam, focusS, focusP, thought }) } // for trying things from the console
