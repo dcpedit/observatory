@@ -2,5 +2,6 @@
   "name": "observatory",
   "version": "0.1.0",
   "description": "Observatory: a pane of your projects and sessions beside the chat, and a live 3D map of everything they do.",
+  "license": "MIT",
   "types": "./types/index.d.ts"
 }

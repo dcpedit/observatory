@@ -185,7 +185,6 @@ Known issues:
 
 - The pane tests need Claude Code 2.1.347 or later. Older test kits refuse a `Box` inside a `Button` on the desktop surface, which the pane uses throughout.
 - `claude plugin validate` warns that `timeoutMs` is not a fetch option, though the project's own type-check accepts it.
-- There is no licence file yet.
 
 `.claude/launch.json` holds a preview configuration that runs the demo server on port 47616.
 
@@ -194,3 +193,7 @@ Known issues:
 The transcript status logic in `hooks/data.ts` is adapted from [sessions-panel-mod](https://github.com/wendyyyanto/sessions-panel-mod) (MIT).
 
 The map is drawn with [three.js](https://threejs.org) (MIT); its licence is in `companion/vendor/three/LICENSE`.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
