@@ -3,6 +3,7 @@
 import { orbitSweep, worldFor, fractureStrength, callSites, PLANET_R } from './world.js'
 import { frameProjects, overviewPitch, overviewYaw, galaxyFor, galaxyPitch, sessionSites } from './galaxy.js'
 import { CAPTION_AT, finalReply, finaleTime } from './completion.js'
+import { labelOrder, labelSide } from './labels.js'
 import { cityAt, settlement } from './city.js'
 import { timeline } from './replay.js'
 import * as scene from './scene.js'
@@ -758,13 +759,13 @@ function mapLabels(objects, latest = null) {
   const columns = [[], []]
   const inside = o => o?.scr && o.grow > .1 && o.scr[0] > 0 && o.scr[0] < W && o.scr[1] > 0 && o.scr[1] < H - 21
   const busy = o => level === 0 ? o.running || o.waiting : level === 1 ? o.session.status !== 'done' : level === 2 && promptLive(o)
-  const rank = o => level === 0 ? o.scr[2] : level === 1 ? o.rank : o.k
+  const remaining = columns.map(() => Math.max(1, capacity - 1))
   const pinnedCall = level === 3 ? focus : null
   const capital = level === 3 && focusP.finale >= CAPTION_AT ? focusP.reply : null
   const pinned = o => o === pinnedCall || o === capital
   const priority = o => o === pinnedCall ? -2 : o === capital ? -1 : o === hover ? 0 : o === focus ? 1 : busy(o) ? 2 : 3
-  const visible = objects.filter(o => pinned(o) || inside(o)).sort((a, b) => priority(a) - priority(b) ||
-    Number(captions.get(keyOf(b))?.base || false) - Number(captions.get(keyOf(a))?.base || false) || rank(a) - rank(b))
+  const order = labelOrder(level, priority, o => !!captions.get(keyOf(o))?.base)
+  const visible = objects.filter(o => pinned(o) || inside(o)).sort(order)
   for (const c of captions.values()) c.wanted = false
   for (const o of visible) {
     const key = keyOf(o), old = captions.get(key), attached = inside(o)
@@ -774,16 +775,19 @@ function mapLabels(objects, latest = null) {
     const x = point[0]
     // A band around the middle keeps a drifting object on the same side.
     const center = level === 3 ? focusP.scr?.[0] ?? W / 2 : W / 2
-    const band = level === 3 ? 14 : W * .055
+    // A caption using the opposite column must stay under the pointer.
+    const band = level === 3 ? 14 : W * (priority(o) < 2 ? .15 : .055)
     let side = old && (pinned(o) || Math.abs(x - center) < band) ? old.side : Number(x >= center)
+    const base = priority(o) >= 2 || !!old?.base
     if (level === 3 && columns[side].length >= capacity) side = 1 - side
-    const column = columns[side], extra = priority(o) < 2 && !old?.base
+    if (level !== 3 && base) side = labelSide(side, x - center, W, remaining)
+    const column = columns[side]
     // Keep the body itself accessible when it passes under a caption column.
     const under = Math.min(x, W - x) < inset + width + 12
     if (under && priority(o) > 1 && level !== 3) continue
     if (old && old.side !== side && old.alpha > .05) continue
-    const base = !extra && column.filter(c => c.base).length < Math.max(1, capacity - 1)
-    if (column.length >= capacity || (!extra && !base)) continue
+    if (column.length >= capacity || (base && remaining[side] <= 0)) continue
+    remaining[side] = Math.min(remaining[side] - Number(base), capacity - column.length - 1)
     const c = old || { alpha: 0, accent: 0 }
     const targetY = point[1] + (under ? (point[1] < H / 2 ? gap : -gap) : 0)
     Object.assign(c, { o, side, base, targetY, wanted: true, point, attached, text: captionText(o, latest) })
