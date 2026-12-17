@@ -1,6 +1,8 @@
+import { FINALE } from './completion.js'
+
 // Calls arrive in start order. Compress idle gaps while preserving overlapping work
 // and equal timestamps. Times on this clock are seconds, transcript times are ms.
-export function timeline(calls) {
+export function timeline(calls, reply = null) {
   const times = new Set()
   for (const t of calls) {
     times.add(t.startedAt)
@@ -20,5 +22,6 @@ export function timeline(calls) {
     const end = (clock.get(t.endedAt) ?? clock.get(t.startedAt)) * scale
     return { cue, finish: Math.max(cue, end) }
   })
-  return { events, duration }
+  const capital = reply && events[calls.indexOf(reply)]
+  return { events, duration: capital ? Math.max(duration, capital.cue + FINALE) : duration }
 }

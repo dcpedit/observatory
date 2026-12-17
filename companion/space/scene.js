@@ -509,7 +509,7 @@ void main() {
 const PLANET_FS = `
 uniform vec3 uAxis;
 ${RING_BANDS}
-uniform float uType, uDim, uOpacity, uDeep, uTime, uTilt;
+uniform float uComplete, uType, uDim, uOpacity, uDeep, uTime, uTilt;
 uniform vec3 uL, uA, uB, uC, uAtm, uOffset, uTerrain, uWeather;
 varying vec3 vObj, vN, vW;
 ${NOISE}
@@ -610,6 +610,20 @@ void main() {
   // Ease down reflected light in low orbit, preserving the atmosphere and emission.
   col *= 1. - .20 * uDeep;
   col += uAtm * density * pow(1. - ndv,3.) * (day + .16 + uDeep * .45);
+  // At system scale the real city is subpixel and may be on the far side.
+  // Use a small cluster of gold lights on the visible disk as its map symbol.
+  if (uComplete > 0.) {
+    vec2 q = (mat3(viewMatrix) * N).xy - vec2(.23,-.20);
+    float footprint = exp(-9. * dot(q,q));
+    float lights = exp(-56. * dot(q,q));
+    for (int i = 0; i < 5; i++) {
+      float a = float(i) * 2.4 + uTilt;
+      vec2 block = q + vec2(sin(a),cos(a)) * (.15 + .047 * float(i));
+      lights += .68 * exp(-125. * dot(block,block));
+    }
+    col *= 1. - .68 * footprint * uComplete;
+    emission += vec3(1.,.45,.07) * (lights * 2.2 + .26 * footprint) * uComplete;
+  }
   gl_FragColor = vec4((col + emission) * uDim, uOpacity);
 }`
 // Each failure gets a small curved patch, tangent to its call's location. Work
@@ -686,7 +700,7 @@ const planets = new Map()
 function makePlanet(world) {
   const vector = values => ({ value: new THREE.Vector3(...values) })
   const uniforms = {
-    uRing: { value: new THREE.Vector2(world.rings ? .85 * world.ringWidth : 0, world.ringPhase) },
+    uComplete: { value: 0 }, uRing: { value: new THREE.Vector2(world.rings ? .85 * world.ringWidth : 0, world.ringPhase) },
     uAxis: vector([0, 1, 0]),
     uTime, uOpacity: { value: 1 }, uType: { value: world.type }, uTilt: { value: world.tilt },
     uDim: { value: 1 }, uDeep: { value: 0 }, uL: vector([1, 0, 0]),
@@ -707,7 +721,7 @@ function makePlanet(world) {
   mesh.add(ring)
   // a moon for each agent the prompt sent out: bare rock, lit by the same sun
   const mu = {
-    ...uniforms, uRing: { value: new THREE.Vector2() }, uOffset: vector(world.offset.map(v => v + 31)), uType: { value: 0 },
+    ...uniforms, uComplete: { value: 0 }, uRing: { value: new THREE.Vector2() }, uOffset: vector(world.offset.map(v => v + 31)), uType: { value: 0 },
     uDeep: { value: 0 }, uA: vector([.16, .15, .14]), uB: vector([.56, .53, .5]), uWeather: vector([0, 0, 0]),
   }
   const moonMat = new THREE.ShaderMaterial({ uniforms: mu, vertexShader: PLANET_VS, fragmentShader: PLANET_FS })
@@ -759,6 +773,7 @@ function stepPlanets(s) {
       atmosphere.material.uniforms.uTint.value.copy(u.uAtm.value)
     }
     // a little dimmed once you are down at it, so what is built on it stands out
+    u.uComplete.value = p.complete ? (1 - o.deep) ** 2 : 0
     u.uDim.value = dim * lerp(1, world.type === 3 ? .62 : .85, o.deep); u.uDeep.value = o.deep
     // Terrain, rings and scars share local coordinates with the route.
     if (mine) o.yaw = p.yaw || 0
@@ -805,11 +820,13 @@ function makeTrails() {
       }`,
   }))
   trails = new THREE.Mesh(trailGeometry(64), new THREE.ShaderMaterial({
-    ...contrast, side: THREE.DoubleSide, uniforms: { uTime, ...surfaceUniforms },
+    ...contrast, side: THREE.DoubleSide, uniforms: { uTime, uFinale: { value: -1 }, uCount: { value: 1 }, ...surfaceUniforms },
     vertexShader: `
-      uniform float uTime;
+      uniform float uTime, uFinale, uCount;
+      varying float vDistance;
       attribute vec3 aStart, aEnd;
       attribute vec4 aPath;
+      attribute float aIndex;
       varying vec2 vUV; varying vec3 vStyle;
       void main() {
         float t = uv.x * aPath.x, height = uv.y * 2. - 1.;
@@ -819,7 +836,8 @@ function makeTrails() {
         vec3 side = tangent / max(length(tangent), .00001);
         float radius = mix(length(aStart), length(aEnd), t);
         float arch = sin(3.14159 * t);
-        float wave = sin(phase + t * 3. + uTime * .7);
+        float wave = sin(phase + t * 3. + uTime * .7) * (1. - smoothstep(1.6,3.,uFinale));
+        vDistance = (aIndex - 1. + t) / uCount;
         vec3 p = n * (radius + arch * (.002 + branch * .009));
         p += side * (mix(.014,.007,branch) * height + arch * (.006 * sin(phase) + branch * .008 * wave));
         // The luminous base of the curtain follows the calls, its upper fringe sways.
@@ -828,11 +846,14 @@ function makeTrails() {
         gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.);
       }`,
     fragmentShader: `${SURFACE}
-      uniform float uTime;
+      uniform float uTime, uFinale, uCount;
+      varying float vDistance;
       varying vec2 vUV; varying vec3 vStyle;
       void main() {
         float x = vUV.x, h = vUV.y, d = abs(h), phase = vStyle.y;
         float pulse = pow(.5 + .5 * cos(x * 5. - uTime * 2.4 + phase), 8.);
+        float calm = smoothstep(1.6,3.,uFinale);
+        pulse = mix(pulse, .22, calm);
         float bright = surfaceBrightness();
         float shade = .79 * bright * exp(-5.6*d*d);
         float width = clamp(.64 * fwidth(h), .10, .38);
@@ -843,8 +864,14 @@ function makeTrails() {
         if (vStyle.x > .5) {
           float rays = .72 + .18 * sin(x * 47. + phase + uTime) + .1 * sin(x * 93. - uTime);
           shade = 0.;
+          rays = mix(rays, .8, calm);
           tint = mix(vec3(.035,1.,.68), vec3(.48,.18,1.), smoothstep(-.15,.72,h));
           glow = .62 * tint * rays * (exp(-d * 18.) + .51 * pow(1. - d, 2.)) * (.88 + pulse);
+        }
+        // Route distance runs continuously from the first city to the capital.
+        if (vStyle.x < .5 && uFinale > .7 && uFinale < 1.7) {
+          float delta = vDistance - (uFinale - .8) / .8;
+          glow += vec3(2.5,1.25,.32) * exp(-200.*delta*delta - 14.*d*d);
         }
         gl_FragColor = vec4(glow * vStyle.z, shade * min(1.,vStyle.z));
       }`,
@@ -855,17 +882,20 @@ function makeTrails() {
 }
 function trailGeometry(count) {
   const g = new THREE.InstancedBufferGeometry().copy(new THREE.PlaneGeometry(1, 1, 16, 1))
-  const ib = new THREE.InstancedInterleavedBuffer(new Float32Array(count * 10), 10)
+  const ib = new THREE.InstancedInterleavedBuffer(new Float32Array(count * 11), 11)
   ib.setUsage(THREE.DynamicDrawUsage)
   g.setAttribute('aStart', new THREE.InterleavedBufferAttribute(ib, 3, 0))
   g.setAttribute('aEnd', new THREE.InterleavedBufferAttribute(ib, 3, 3))
   g.setAttribute('aPath', new THREE.InterleavedBufferAttribute(ib, 4, 6))
+  g.setAttribute('aIndex', new THREE.InterleavedBufferAttribute(ib, 1, 10))
   g.instanceCount = 0
   return g
 }
 function stepTrails(s) {
   trails.visible = !!s.focusP && s.chain.length > 1
   if (!trails.visible) return
+  trails.material.uniforms.uFinale.value = s.focusP.finale
+  trails.material.uniforms.uCount.value = Math.max(1, s.focusP.nextIndex - 1)
   trails.position.set(...s.focusP.pos)
   trails.scale.setScalar(s.scale)
   trails.rotation.y = -s.focusP.yaw
@@ -882,9 +912,10 @@ function stepTrails(s) {
     ib.array[i + 7] = t.up ? 1 : 0
     ib.array[i + 8] = t.phase
     ib.array[i + 9] = t.gain * t.prev.progress
-    i += 10
+    ib.array[i + 10] = t.index
+    i += 11
   }
-  trails.geometry.instanceCount = i / 10
+  trails.geometry.instanceCount = i / ib.stride
   ib.clearUpdateRanges(); ib.addUpdateRange(0, i); ib.needsUpdate = true
 }
 
@@ -893,9 +924,9 @@ function stepTrails(s) {
 let streets, streetShade
 function streetGeometry(count) {
   const g = new THREE.InstancedBufferGeometry().copy(new THREE.PlaneGeometry(1, 1))
-  const ib = new THREE.InstancedInterleavedBuffer(new Float32Array(count * 16), 16)
+  const ib = new THREE.InstancedInterleavedBuffer(new Float32Array(count * 17), 17)
   ib.setUsage(THREE.DynamicDrawUsage)
-  for (const [name, size, offset] of [['aStart',3,0], ['aEnd',3,3], ['aTiming',4,6], ['aColor',4,10], ['aAge',2,14]]) {
+  for (const [name, size, offset] of [['aStart',3,0], ['aEnd',3,3], ['aTiming',4,6], ['aColor',4,10], ['aAge',3,14]]) {
     g.setAttribute(name, new THREE.InterleavedBufferAttribute(ib, size, offset))
   }
   g.instanceCount = 0
@@ -907,11 +938,11 @@ function makeStreets() {
     vertexShader: `
       attribute vec3 aStart, aEnd;
       attribute vec4 aTiming, aColor;
-      attribute vec2 aAge;
+      attribute vec3 aAge;
       uniform float uPx, uRatio;
       varying vec3 vRoad;
       varying vec4 vTiming, vColor;
-      varying vec2 vAge;
+      varying vec3 vAge;
       void main() {
         vec4 start = modelViewMatrix * vec4(aStart,1.), end = modelViewMatrix * vec4(aEnd,1.);
         float px = uRatio / uPx;
@@ -930,7 +961,7 @@ function makeStreets() {
     fragmentShader: `${SURFACE}
       varying vec3 vRoad;
       varying vec4 vTiming, vColor;
-      varying vec2 vAge;
+      varying vec3 vAge;
       void main() {
         float x = vRoad.x, y = vRoad.y, span = vRoad.z;
         float along = clamp(x / max(.01,span),0.,1.);
@@ -943,6 +974,17 @@ function makeStreets() {
         float settle = smoothstep(0.,.32,wave);
         float flash = settle * (1. - smoothstep(.32,.64,wave));
         float lit = max(smoothstep(0.,.27,age - arrival),settle);
+        bool capital = vAge.z > .5;
+        if (capital) {
+          // Preserve existing gold streets, extend the roads, then bring
+          // districts online from the centre out as the route wave arrives.
+          float district = clamp(arrival / 3.7,0.,1.);
+          float expansion = smoothstep(0.,.24,elapsed - .56 * district);
+          float powerOn = elapsed - (1.6 + .55 * district);
+          settle = smoothstep(0.,.25,powerOn);
+          flash = settle * (1. - smoothstep(.25,.78,powerOn));
+          lit = max(vAge.z < 1.5 ? lit : 0., expansion);
+        }
         float bright = surfaceBrightness();
         float visible = lit * smoothstep(.08,1.3,span);
         #ifdef STREET_SHADE
@@ -960,6 +1002,10 @@ function makeStreets() {
         vec3 gold = vec3(1.,.48,.12);
         vec3 tint = mix(gold, vColor.rgb, settle * mix(.56 + .44*flash, .92 + .08*flash, bright));
         float power = mix(.7 + .95*pulse + .27*flicker, .64 + 1.9*flash, settle);
+        if (capital) {
+          tint = mix(vec3(1.,.40,.055),vColor.rgb,brightness);
+          power = .29 + .23 * settle + .74 * flash;
+        }
         float intensity = (.12 + .32 * brightness) * road + 2.2 * brightness * windowLight;
         tint = mix(tint, pow(tint,vec3(1.45)), bright);
         gl_FragColor = vec4(tint * intensity * visible * power * vColor.a * mix(1.3,1.,bright), 0.);
@@ -999,7 +1045,8 @@ function stepStreets(s) {
       ib.array[i + 8] = road.phase; ib.array[i + 9] = road.brightness
       ib.array.set(color, i + 10); ib.array[i + 13] = gain
       ib.array[i + 14] = age; ib.array[i + 15] = elapsed
-      i += 16
+      ib.array[i + 16] = city.kind === 'capital' ? (road.district ? 2 : 1) : 0
+      i += 17
     }
   }
   streets.geometry.instanceCount = count

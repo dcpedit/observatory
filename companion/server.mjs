@@ -14,6 +14,7 @@
 // which the mod reads from disk and the page gets inlined, so another web page can
 // neither push fake state nor open sessions.
 
+import { endsTurn } from './turn.mjs'
 import { createServer } from 'node:http'
 import { randomBytes } from 'node:crypto'
 import { execFile } from 'node:child_process'
@@ -280,7 +281,7 @@ function parseLine(w, line, owner) {
     // the turn. A prompt answered without any tools still ends in something: its reply.
     const texts = (Array.isArray(content) ? content : []).filter(b => b?.type === 'text' && typeof b.text === 'string' && b.text.trim())
     if (texts.length && typeof d.uuid === 'string' && !w.tasks.has(d.uuid)) {
-      const said = texts.map(b => b.text.trim()).join('\n'), final = d.message?.stop_reason !== 'tool_use'
+      const said = texts.map(b => b.text.trim()).join('\n'), final = endsTurn(d)
       w.tasks.set(d.uuid, { id: d.uuid, prompt: owner === null ? promptFor(w, at) : '', kind: 'tool', name: final ? 'Reply' : 'Note', label: firstLine(said, 100), detail: clip(said, 900), agentType: '', parent: owner, status: 'done', startedAt: at, endedAt: at, output: '' })
       w.dirty.add(d.uuid)
     }
@@ -300,7 +301,7 @@ function parseLine(w, line, owner) {
     for (let i = 0; i < 12 && typeof said === 'string'; i++) { const cut = said.replace(/^\s*<([a-z][\w-]*)\b[^>]*>[\s\S]*?<\/\1>\s*/, ''); if (cut === said) break; said = cut }
     // the person's own words, not what the app wrote for them: each one starts a new prompt,
     // and every call the main loop makes until the next belongs to it
-    if (owner === null && !d.isMeta && !d.isCompactSummary && !d.isSidechain && typeof said === 'string' && said.trim() && !said.startsWith('<') && !said.startsWith('[Request interrupted')) {
+    if (owner === null && !d.isMeta && !d.isCompactSummary && !d.isSidechain && typeof said === 'string' && said.trim() && !said.startsWith('<') && !said.trim().startsWith('[Request interrupted')) {
       const id = typeof d.uuid === 'string' ? d.uuid : `p${w.prompts.length}`
       if (!w.prompts.some(x => x.id === id)) {
         w.prompts.push({ id, text: clip(said.trim().replace(/\s+/g, ' '), 300), at })
@@ -308,7 +309,11 @@ function parseLine(w, line, owner) {
         w.promptsDirty.add(id)
       }
       setBusy(w, true)
-    } else if (owner === null && typeof said === 'string' && said.startsWith('[Request interrupted')) setBusy(w, false)
+    } else if (owner === null && typeof said === 'string' && said.trim().startsWith('[Request interrupted')) {
+      setBusy(w, false)
+      const prompt = w.prompts.at(-1)
+      if (prompt) { prompt.interrupted = true; w.promptsDirty.add(prompt.id) }
+    }
     return
   }
   if (owner === null) setBusy(w, true)
@@ -550,6 +555,17 @@ function demoTick(w) {
     w.dirty.add(id)
     return id
   }
+  const say = (name, label, at = now, detail = label) => {
+    const id = 'speech_demo' + w.demo.n++
+    w.tasks.set(id, { id, prompt: w.promptNow, kind: 'tool', name, label, detail, agentType: '', parent: null, status: 'done', startedAt: at, endedAt: at, output: '' })
+    w.dirty.add(id)
+  }
+  const begin = () => {
+    ask()
+    say('Note', 'I’ll check the relevant files first.')
+    setBusy(w, true)
+    w.demo.asked = now
+  }
   if (first) {
     // a history: prompts with their calls, some with agents, one agent with an agent of its own
     for (let p = 9; p > 0; p--) {
@@ -561,10 +577,11 @@ function demoTick(w) {
         if (rnd() < 0.14) { const a = spawn(back); for (let j = 0; j < 3 + Math.floor(rnd() * 6); j++) add(a, back - (j + 1) * 2000); if (rnd() < 0.4) { const b = spawn(back - 15_000, a); for (let j = 0; j < 3; j++) add(b, back - 16_000 - j * 1500) } }
         else add(null, back)
       }
-      const rid = `reply_demo${w.demo.n++}`
-      w.tasks.set(rid, { id: rid, prompt: w.promptNow, kind: 'tool', name: 'Reply', label: 'Done. Here is what I found and what I changed.', detail: 'Done. Here is what I found and what I changed.\nThe token check compared seconds with milliseconds, so every token looked expired.', agentType: '', parent: null, status: 'done', startedAt: now - t0 + (calls + 2) * 20_000, endedAt: now - t0 + (calls + 2) * 20_000, output: '' })
+      if (calls) say('Note', 'I’ll check the relevant files first.', now - t0 + 500)
+      say('Reply', 'Done. Here is what I found and what I changed.', now - t0 + (calls + 2) * 20_000,
+        'Done. Here is what I found and what I changed.\nThe token check compared seconds with milliseconds, so every token looked expired.')
     }
-    w.demo.asked = now
+    begin()
     return flush(w, true)
   }
   const live = [...w.tasks.values()].filter(t => t.status === 'running')
@@ -574,8 +591,19 @@ function demoTick(w) {
     if (t.kind === 'tool' && age > 1200 + rnd() * 2500) Object.assign(t, { status: t.out.includes('error') ? 'error' : 'done', endedAt: now, output: t.out }), w.dirty.add(t.id)
     if (t.kind === 'agent' && age > 14_000 + rnd() * 8000 && !live.some(c => c.parent === t.id)) Object.assign(t, { status: 'done', endedAt: now, output: 'Report: 3 findings.' }), w.dirty.add(t.id)
   }
-  // every so often the person asks something new
-  if (now - w.demo.asked > 40_000 && !live.length) { ask(); w.demo.asked = now }
+  // Let outstanding calls finish, then leave time to see the completed city.
+  if (!w.busy) {
+    if (now - w.demo.answered > 12_000) begin()
+    return flush(w, false)
+  }
+  if (now - w.demo.asked > 20_000) {
+    if (!live.length) {
+      say('Reply', 'Done. Here is what I found and what I changed.')
+      setBusy(w, false)
+      w.demo.answered = now
+    }
+    return flush(w, false)
+  }
   const r = rnd()
   if (r < 0.1 && agents.length < 3) spawn(0, agents.length && rnd() < 0.3 ? agents[0].id : null)
   else if (r < 0.45 && agents.length) add(agents[Math.floor(rnd() * agents.length)].id)

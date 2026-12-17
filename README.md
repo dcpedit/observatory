@@ -78,9 +78,10 @@ A strip under the header lists every session that is running or waiting on you, 
 - **Rings and moons.** Rings and planets cast shadows on one another. In surface view, the parts of the rings that cross your view of the terrain become more transparent. Up to four moons represent agents. Their orbits widen as you approach, so look around the planet to spot them.
 - **Failures.** A failed call leaves a small red fracture at its location. For an agent call, look directly below its light on the aurora. Replay reveals each fracture when the call fails. Volcanic worlds also have natural lava flows, even when every call succeeds.
 - **Labels.** Fixed-size captions along the sides of the map connect to objects with fine lines. Pause the pointer over an object to highlight its caption or reveal it. A quick pass skips the preview. Click a caption or its object to select it.
-- **Replay.** Open a planet and choose Replay beside the prompt. The map, log and branch counts follow the same timeline. Long gaps are compressed to fit up to 15 seconds at normal speed. Replay uses recorded events only. New calls on the same prompt return the view to live activity.
-- **City lights and auroras.** As the camera settles into orbit, the main thread lights up on the night side. Each cluster marks a call. The colour shows the kind of tool, white marks Claude’s notes and replies, red signals failure and a pulsing light with a ring means a call is running. Agent calls branch into luminous ribbons above the surface. Nested agents branch again.
+- **Replay.** Open a planet and choose Replay beside the prompt. The map, log and branch counts follow the same timeline. Long gaps are compressed to fit up to 15 seconds of activity at normal speed, plus time for the completion sequence. Replay uses recorded events only. New calls on the same prompt return the view to live activity.
+- **City lights and auroras.** As the camera settles into orbit, the main thread lights up on the night side. Each cluster marks a call. The colour shows the kind of tool, small warm villages mark Claude’s notes, red signals failure and a pulsing light with a ring means a call is running. Agent calls branch into luminous ribbons above the surface. Nested agents branch again.
 - The newest main-thread event is labelled `LATEST`. Hover over a light or a log row to see its caption, or click to open the call. Drag to bring the far side into view. The selected caption stays pinned while you preview another call. If the selected light turns out of sight, its line disappears until the light returns. Select another call to replace the pin or press Esc to clear it.
+- **Completed responses.** A final reply turns the last site into a golden capital. A wave travels along the main route, districts light up and a RESPONSE COMPLETE caption shows a preview. Replay repeats the three-second sequence. Reopening the prompt shows the settled city. Completed planets show golden lights in the solar system. Interrupted turns receive no completion marker.
 - While Claude is thinking, golden streets branch across the globe at the next site. A side caption points to the growing city. When a main-thread tool starts, its colour travels through those streets. Each site keeps its own layout during replay and across restarts. In low orbit, terrain exposure eases down. Streets and paths pick up soft shadows and richer colour over bright terrain and keep their glow at night.
 - New galaxies, stars, planets and lights grow into view.
 - Once you are inside a galaxy, the others are scenery: no labels, and nothing happens when you point at or click them.
@@ -146,6 +147,8 @@ companion/server.mjs         the map's server
 companion/space.html         the map window
 companion/space/main.js      the map: layout, camera, labels, panels, live data
 companion/space/scene.js     the scenery: sky, galaxies, sun, planets, surface lights and auroras
+companion/turn.mjs            recognition of normal end-of-turn records
+companion/space/completion.js final reply selection and completion timing
 companion/space/replay.js    the playback clock for recorded events
 companion/space/city.js      branching street layouts and light timings
 companion/space/galaxy.js    seeded spiral arms, session placement and project framing

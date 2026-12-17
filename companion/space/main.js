@@ -2,7 +2,8 @@
 // What it all looks like is scene.js.
 import { orbitSweep, worldFor, fractureStrength, callSites, PLANET_R } from './world.js'
 import { frameProjects, overviewPitch, overviewYaw, galaxyFor, galaxyPitch, sessionSites } from './galaxy.js'
-import { cityAt } from './city.js'
+import { CAPTION_AT, finalReply, finaleTime } from './completion.js'
+import { cityAt, settlement } from './city.js'
 import { timeline } from './replay.js'
 import * as scene from './scene.js'
 import { hash, rng, lerp, sub, len, norm, hsl, swell, tilt, planetOf } from './util.js'
@@ -16,6 +17,7 @@ const hex = h => [parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16)
 const STATUS_CSS = { running: '#4df0c0', waiting: '#ffc457', done: '#8fa3d0', error: '#ff6b6b', stopped: '#56668f' }
 const CAT_CSS = { read: '#5aa9ff', write: '#ff9d5c', shell: '#c58bff', agent: '#ff6fb5', web: '#ffe066', mcp: '#3dd6d0', other: '#a8b3cf', reply: '#f4f6ff' }
 const STATUS = Object.fromEntries(Object.entries(STATUS_CSS).map(([k, v]) => [k, hex(v)]))
+const GOLD = '#ffcb70', capitalColor = hex(GOLD), villageColor = hex('#ffe7c5')
 const CAT = Object.fromEntries(Object.entries(CAT_CSS).map(([k, v]) => [k, hex(v)]))
 const HUES = [212, 262, 176, 318, 32, 140, 236, 288, 192, 350] // one per project, stable
 function catOf(name) {
@@ -174,6 +176,7 @@ function recount(changed) {
     if (recordedStatus(t) === 'running') p.running++
   }
   for (const p of prompts) {
+    p.reply = p.interrupted ? null : finalReply(p.events)
     // A full snapshot can replace events. An incremental update only
     // invalidates the prompt it belongs to, not the whole solar system.
     if (changed === 'all' || changed === p.id) p.layout = null
@@ -181,7 +184,7 @@ function recount(changed) {
     p.scars = p.layout?.scars ?? []
   }
 }
-const promptLive = p => p.running > 0 || (p.k === 0 && focusS && focusS.session.status === 'running')
+const promptLive = p => !p.interrupted && (p.running > 0 || (!p.reply && p.k === 0 && focusS?.session.status === 'running'))
 
 // ───────────────────────── layer 3: what one prompt set off, built on its planet and in orbit round it
 // Surface lights follow the main thread. An agent's children follow a raised arc in
@@ -204,18 +207,14 @@ function buildChain(entering) {
       if (entering) t.wait = Math.min(.9, (depth ? index : k) * .012)
       else fresh.push(t)
     }
-    Object.assign(t, { home, fly, depth, k, prev, longitude })
-    if (depth || t.cat === 'reply') { t.city = null; continue }
-    if (t.city?.index !== index) {
-      const preview = thought.live
-      if (preview?.city.index === index) {
-        t.city = preview.city
-        t.formation = { at: performance.now(), age: preview.age, gain: preview.grow }
-        thought.live = null
-      } else {
-        t.city = cityAt(focusP.world.key, index, home, fly)
-        t.formation = null
-      }
+    Object.assign(t, { home, fly, index, depth, k, prev, longitude })
+    if (depth) { t.city = null; continue }
+    const kind = t === focusP.reply ? 'capital' : t.cat === 'reply' ? 'village' : 'city'
+    if (t.city?.index !== index || t.city.kind !== kind) {
+      const preview = thought.live?.city.index === index ? thought.live : null
+      t.city = settlement(focusP.world.key, index, home, fly, kind, preview?.city)
+      t.formation = preview && { at: performance.now(), age: preview.age, gain: preview.grow }
+      if (preview) thought.live = null
     }
   }
   focusP.next = focusP.layout.next
@@ -280,7 +279,7 @@ function stepReplay(now) {
 $('play').onclick = () => {
   if (!chain.length || level !== 3) return
   if (!replay || replay.time === replay.duration) {
-    const { events, duration } = timeline(chain)
+    const { events, duration } = timeline(chain, focusP.reply)
     chain.forEach((t, i) => Object.assign(t, events[i]))
     $('seek').max = duration
     replay = { duration, playing: true }
@@ -608,6 +607,7 @@ function frame(now) {
     }
     p.scr = p.grow > .02 ? project(p.pos) : null
     p.px = p.scr ? Math.max(3.5, p.rad * swell(p.grow) * cssPx / p.scr[2]) : 0
+    p.complete = !!p.reply && !live
     // a world whose prompt is being worked on glows, and the glow breathes
     if (live && p !== planet) put(p.pos, STATUS.running, .55 * p.opacity * Math.min(1, p.grow * 2), p.rad * swell(p.grow) * (6.5 + Math.sin(time * 4) * .9), 0, 3)
   }
@@ -621,9 +621,12 @@ function frame(now) {
   const inspect = level === 3 ? hover || focus : null
   const branch = inspect?.kind === 'agent' ? inspect : inspect?.up
   const cities = []
+  const finale = finaleTime(planet?.reply, replay, now)
+  if (planet) planet.finale = finale
   if (planet) for (const t of calls) {
     const st = taskStatus(t), run = st === 'running'
-    const c = st === 'error' ? STATUS.error : st === 'stopped' ? STATUS.stopped : CAT[t.cat]
+    const capital = t === planet.reply, village = t.city?.kind === 'village'
+    const c = st === 'error' ? STATUS.error : st === 'stopped' ? STATUS.stopped : capital ? capitalColor : village ? villageColor : CAT[t.cat]
     const beat = run ? .5 + .5 * Math.sin(time * 4 + t.phase) : 0
     const active = t === focus || t === inspect || t === branch || (branch && t.up === branch)
     const growth = t.progress = replay ? smooth((replay.time - t.cue) / .35) : t.grow
@@ -633,14 +636,21 @@ function frame(now) {
     t.px = t.scr ? Math.max(4, .013 * cssPx / t.scr[2]) : 0
     if (t.city && (gain > .001 || t.formation)) {
       const formation = !replay && t.formation
-      // Replay reserves .8s after the last cue. Finish the wave within it.
-      const elapsed = formation ? (now - formation.at) / 1000 : replay ? (replay.time - t.cue) * 2 : 2
+      // Ordinary streets settle within the replay tail. The capital has its own clock.
+      const elapsed = capital ? finale : formation ? (now - formation.at) / 1000 : replay ? (replay.time - t.cue) * 2 : 2
       const fade = smooth(elapsed / 1.35)
       const intensity = formation ? lerp(reveal * formation.gain, gain, fade) : gain
-      cities.push({ city: t.city, color: c, gain: intensity, age: formation ? formation.age + elapsed : replay ? 0 : 5, elapsed })
+      const age = formation ? formation.age + elapsed : capital || replay ? 0 : 5
+      cities.push({ city: t.city, color: c, gain: intensity, age, elapsed })
       if (elapsed >= 1.35 && !replay) t.formation = null
     }
     if (!t.scr) continue
+    if (capital || village) {
+      // The settlement itself is the marker. Keep a soft pool of light beneath it.
+      const glow = capital ? .28 + .34 * Math.exp(-((finale - 2.16) ** 2) / .09) : .14
+      put(t.pos, c, gain * glow, scale * (capital ? .15 : .046), t.phase, 5)
+      continue
+    }
     const size = scale * (t.kind === 'agent' ? .105 : t.up ? .052 : .076) * (1 + beat * .4)
     put(t.pos, c, gain * (.31 + beat * .45), size * 1.42, t.phase, 5)
     put(t.pos, c, gain * (1.55 + beat), size * .45, t.phase, 4)
@@ -678,7 +688,7 @@ let busy = false, frameDt = .016
 // Is Claude thinking in the prompt on screen? Its turn is under way, it is the newest prompt, and nothing
 // it started is still running. A turn left hanging by a session that has since gone quiet does not count.
 function thinking() {
-  if (replay || level !== 3 || !busy || !focusP || focusP.k !== 0 || chain.some(t => t.status === 'running')) return false
+  if (replay || level !== 3 || !busy || !focusP || focusP.reply || focusP.interrupted || focusP.k !== 0 || chain.some(t => t.status === 'running')) return false
   if (focusS.session.status === 'running') return true
   let lastAt = focusP.at
   for (const t of chain) lastAt = Math.max(lastAt, t.endedAt || t.startedAt)
@@ -716,7 +726,7 @@ function fitOpened(r) {
   next.style.display = next.firstChild.textContent ? '' : 'none'
 }
 // what a prompt led to: its calls and agents, or just an answer when Claude used no tools
-const did = p => (p.calls || p.agents ? `${plural(p.calls || 0, 'call')}${p.agents ? ` · ${plural(p.agents, 'agent')}` : ''}` : promptLive(p) ? 'thinking' : 'answered')
+const did = p => p.interrupted ? 'interrupted' : p.reply && !p.calls && !p.agents ? 'answered' : (p.calls || p.agents ? `${plural(p.calls || 0, 'call')}${p.agents ? ` · ${plural(p.agents, 'agent')}` : ''}` : promptLive(p) ? 'thinking' : 'no reply')
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
 
 // Caption dimensions depend only on the viewport. The two columns share a
@@ -732,9 +742,11 @@ function captionText(o, latest) {
   }
   if (level === 2) {
     const live = promptLive(o)
+    if (o.reply && !live) return [o.text, 'Complete' + (o.failed ? ' · ' + o.failed + ' failed' : ''), GOLD]
     return [o.text, did(o) + (o.failed ? ' · ' + o.failed + ' failed' : live ? ' · running' : ''), o.failed ? STATUS_CSS.error : live ? STATUS_CSS.running : STATUS_CSS.done]
   }
   if (o === thought.live) return ['Claude is thinking', 'Next site', '#ffcc87']
+  if (o === focusP.reply && focusP.finale >= CAPTION_AT) return ['RESPONSE COMPLETE', o.label || o.detail || 'Reply', GOLD]
   const prefix = o === focus ? 'SELECTED  ' : o === latest ? (replay ? 'REPLAY  ' : 'LATEST  ') : ''
   return [prefix + toolName(o.name), o.label || taskStatus(o), taskStatus(o) === 'error' ? STATUS_CSS.error : CAT_CSS[o.cat]]
 }
@@ -748,8 +760,10 @@ function mapLabels(objects, latest = null) {
   const busy = o => level === 0 ? o.running || o.waiting : level === 1 ? o.session.status !== 'done' : level === 2 && promptLive(o)
   const rank = o => level === 0 ? o.scr[2] : level === 1 ? o.rank : o.k
   const pinnedCall = level === 3 ? focus : null
-  const priority = o => o === pinnedCall ? -1 : o === hover ? 0 : o === focus ? 1 : busy(o) ? 2 : 3
-  const visible = objects.filter(o => o === pinnedCall || inside(o)).sort((a, b) => priority(a) - priority(b) ||
+  const capital = level === 3 && focusP.finale >= CAPTION_AT ? focusP.reply : null
+  const pinned = o => o === pinnedCall || o === capital
+  const priority = o => o === pinnedCall ? -2 : o === capital ? -1 : o === hover ? 0 : o === focus ? 1 : busy(o) ? 2 : 3
+  const visible = objects.filter(o => pinned(o) || inside(o)).sort((a, b) => priority(a) - priority(b) ||
     Number(captions.get(keyOf(b))?.base || false) - Number(captions.get(keyOf(a))?.base || false) || rank(a) - rank(b))
   for (const c of captions.values()) c.wanted = false
   for (const o of visible) {
@@ -761,7 +775,7 @@ function mapLabels(objects, latest = null) {
     // A band around the middle keeps a drifting object on the same side.
     const center = level === 3 ? focusP.scr?.[0] ?? W / 2 : W / 2
     const band = level === 3 ? 14 : W * .055
-    let side = old && (o === pinnedCall || Math.abs(x - center) < band) ? old.side : Number(x >= center)
+    let side = old && (pinned(o) || Math.abs(x - center) < band) ? old.side : Number(x >= center)
     if (level === 3 && columns[side].length >= capacity) side = 1 - side
     const column = columns[side], extra = priority(o) < 2 && !old?.base
     // Keep the body itself accessible when it passes under a caption column.
@@ -935,9 +949,10 @@ function drawHud(now) {
     mapLabels(prompts)
   } else {
     const latest = replay ? chain[replay.count - 1] : chain.find(t => !t.up && t.k === 0)
-    const primary = focus || latest
+    const primary = focus || (latest === focusP.reply && focusP.finale < CAPTION_AT ? null : latest)
     const shown = primary ? [primary] : []
-    if (hover && hover !== primary) shown.push(hover)
+    if (focusP.reply && focusP.finale >= CAPTION_AT && focusP.reply !== primary) shown.push(focusP.reply)
+    if (hover && !shown.includes(hover)) shown.push(hover)
     for (const call of chain) {
       const st = taskStatus(call)
       halo(call, 'h', st === 'running', CAT[call.cat], call.px + 5)
@@ -948,8 +963,8 @@ function drawHud(now) {
   }
 
   // key: what the colours on this layer mean
-  const key = level === 3 ? [['read', CAT_CSS.read], ['write', CAT_CSS.write], ['shell', CAT_CSS.shell], ['agent', CAT_CSS.agent], ['web', CAT_CSS.web], ['mcp', CAT_CSS.mcp], ['other', CAT_CSS.other], ['said', CAT_CSS.reply], ['failed', STATUS_CSS.error], ['○ running', ''], ['· auroras show agent calls', '']]
-    : level === 2 ? [['being worked on', STATUS_CSS.running], ['fracture · failed call', STATUS_CSS.error], ['· newest prompts orbit closest', '']]
+  const key = level === 3 ? [['read', CAT_CSS.read], ['write', CAT_CSS.write], ['shell', CAT_CSS.shell], ['agent', CAT_CSS.agent], ['web', CAT_CSS.web], ['mcp', CAT_CSS.mcp], ['other', CAT_CSS.other], ['note', '#ffe7c5'], ['complete', GOLD], ['failed', STATUS_CSS.error], ['○ running', ''], ['· auroras show agent calls', '']]
+    : level === 2 ? [['being worked on', STATUS_CSS.running], ['complete', GOLD], ['fracture · failed call', STATUS_CSS.error], ['· newest prompts orbit closest', '']]
     : [['running', STATUS_CSS.running], ['needs you', STATUS_CSS.waiting], [level === 0 ? '· one galaxy per project' : '· one star per session', '']]
   ctx.font = F(9); ctx.textBaseline = 'middle'
   let kx = 10
@@ -1185,6 +1200,7 @@ function onTask(d) {
   if (!focusS || d.appId !== focusS.id) return
   wake()
   const old = tasks.get(d.item.id)
+  if (!old && d.item.name === 'Reply' && !d.item.parent) d.item.receivedAt = performance.now()
   if (old) Object.assign(old, d.item); else tasks.set(d.item.id, d.item)
   recount(d.item.prompt)
   // a new call in the prompt you are looking at grows into its chain
@@ -1204,7 +1220,9 @@ function onPrompt(d) {
     for (let a = 0; a < 3; a++) p.pos[a] = focusS.pos[a]
     shove(prompts, p, P_STEP * 2.5, 1.2)
   }
-  recount(d.item.id); panels()
+  recount(d.item.id)
+  if (level === 3 && focusP.id === d.item.id) buildChain(false)
+  panels()
 }
 function connect() {
   const es = new EventSource(`/events?token=${TOKEN}`)
