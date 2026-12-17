@@ -48,7 +48,7 @@ const SURFACE = `
   uniform sampler2D uLuma;
   uniform vec2 uViewport;
   float surfaceBrightness() {
-    return smoothstep(.045, .48, texture2D(uLuma, gl_FragCoord.xy / uViewport).r);
+    return smoothstep(.055, .29, texture2D(uLuma, gl_FragCoord.xy / uViewport).r);
   }
 `
 class NetworkPass extends RenderPass {
@@ -110,6 +110,7 @@ function warm() {
   for (const o of all) o.visible = true
   renderer.compile(scene, camera)
   renderer.compile(network, camera)
+  renderer.compile(landUse, camera)
   all.forEach((o, i) => (o.visible = was[i]))
   scene.remove(g.group, g.core, p.mesh, p.orbit, ...p.moons)
   kept.push(g, p) // their materials stay alive, so the programs they share are never thrown away
@@ -414,7 +415,7 @@ function makeSprites() {
         float footprint = vKind > 4.5 ? .52 * exp(-4.5*d*d) : .74 * exp(-4.5*d*d);
         float shade = bright * footprint * smoothstep(0., .30, vCol.a);
         vec3 tint = mix(vCol.rgb, pow(vCol.rgb,vec3(1.65)),bright);
-        gl_FragColor = vec4(tint * vCol.a * m * (1. - .63 * bright), shade);
+        gl_FragColor = vec4(tint * vCol.a * m * (1. - .81 * bright), shade);
       }`,
   }))
   sprites.frustumCulled = false
@@ -506,7 +507,18 @@ void main() {
   vec3 color = mix(uColor,vec3(.84,.81,.76),.28) * mix(vec3(.06,.08,.14),vec3(1.),lit);
   gl_FragColor = vec4(color * uDim, bands(length(p)) * coverage * uOpacity);
 }`
+// A south-centred equal-area projection keeps the route continuous across
+// longitude wraps. Its only singularity is at the unpopulated north pole.
+const PROJECT_CITY = `
+  vec2 cityUV(vec3 n) {
+    return .5 + n.xz * inversesqrt(max(.0001,8. * (1. - n.y)));
+  }`
+const urban = new THREE.WebGLRenderTarget(1024, 1024, { format: THREE.RedFormat, depthBuffer: false })
+const landUse = new THREE.Scene()
 const PLANET_FS = `
+${PROJECT_CITY}
+uniform sampler2D uUrban;
+uniform float uSettlement;
 uniform vec3 uAxis;
 ${RING_BANDS}
 uniform float uComplete, uType, uDim, uOpacity, uDeep, uTime, uTilt;
@@ -579,9 +591,18 @@ void main() {
     emission = uC * veins * (1. + .18 * sin(uTime * .6 + h*24.));
     spec = .28;
   }
+  float town = 0., clearing = 0.;
+  if (uSettlement > 0. && n.y < .85) {
+    float coverage = texture2D(uUrban,cityUV(n)).r;
+    // Break up the outskirts with terrain detail fixed to this world.
+    float grain = coverage > .0 ? vnoise(n * 132. + uOffset) : .5;
+    town = smoothstep(.0,.94,coverage * (.58 + .42 * detail + .36 * grain)) * uSettlement;
+    clearing = smoothstep(.0,.36,coverage) * uSettlement;
+  }
   if (clouds > .01) {
     vec3 wind = vec3(q.x*cos(drift) - q.z*sin(drift),q.y,q.z*cos(drift) + q.x*sin(drift));
     float cloud = smoothstep(.46,.71,fbm(wind * 5. + uOffset.zyx + .45 * h)) * clouds;
+    cloud *= 1. - .83 * clearing;
     alb = mix(alb,vec3(.96,.97,1.),cloud);
     spec *= 1. - cloud;
     emission *= 1. - cloud;
@@ -607,9 +628,18 @@ void main() {
     col = mix(col, night + alb * sunlight * diffuse * day * 1.4, uDeep);
   }
   col += spec * pow(max(dot(N,normalize(uL+V)),0.),70.) * 1.4 * day;
-  // Ease down reflected light in low orbit, preserving the atmosphere and emission.
+  // Roll off highlights without clipping individual colour channels.
   col *= 1. - .20 * uDeep;
-  col += uAtm * density * pow(1. - ndv,3.) * (day + .16 + uDeep * .45);
+  col += uAtm * density * pow(1. - ndv,3.) * (day + .16 + uDeep * .45) * (1. - .72 * clearing);
+  if (uDeep > .001) {
+    float luminance = dot(col,vec3(.2126,.7152,.0722));
+    float excess = max(0.,luminance - .27);
+    col /= 1. + uDeep * 1.55 * excess * excess / (.12 + excess);
+    // Keep terrain variation between blocks. Leave night-side shadows alone.
+    float built = town * smoothstep(.045,.32,luminance);
+    col = mix(col, col * vec3(.27,.30,.36) + vec3(.009,.014,.023), built);
+    emission *= 1. - .60 * town * day;
+  }
   // At system scale the real city is subpixel and may be on the far side.
   // Use a small cluster of gold lights on the visible disk as its map symbol.
   if (uComplete > 0.) {
@@ -700,6 +730,7 @@ const planets = new Map()
 function makePlanet(world) {
   const vector = values => ({ value: new THREE.Vector3(...values) })
   const uniforms = {
+    uUrban: { value: urban.texture }, uSettlement: { value: 0 },
     uComplete: { value: 0 }, uRing: { value: new THREE.Vector2(world.rings ? .85 * world.ringWidth : 0, world.ringPhase) },
     uAxis: vector([0, 1, 0]),
     uTime, uOpacity: { value: 1 }, uType: { value: world.type }, uTilt: { value: world.tilt },
@@ -721,7 +752,7 @@ function makePlanet(world) {
   mesh.add(ring)
   // a moon for each agent the prompt sent out: bare rock, lit by the same sun
   const mu = {
-    ...uniforms, uComplete: { value: 0 }, uRing: { value: new THREE.Vector2() }, uOffset: vector(world.offset.map(v => v + 31)), uType: { value: 0 },
+    ...uniforms, uSettlement: { value: 0 }, uComplete: { value: 0 }, uRing: { value: new THREE.Vector2() }, uOffset: vector(world.offset.map(v => v + 31)), uType: { value: 0 },
     uDeep: { value: 0 }, uA: vector([.16, .15, .14]), uB: vector([.56, .53, .5]), uWeather: vector([0, 0, 0]),
   }
   const moonMat = new THREE.ShaderMaterial({ uniforms: mu, vertexShader: PLANET_VS, fragmentShader: PLANET_FS })
@@ -773,6 +804,7 @@ function stepPlanets(s) {
       atmosphere.material.uniforms.uTint.value.copy(u.uAtm.value)
     }
     // a little dimmed once you are down at it, so what is built on it stands out
+    u.uSettlement.value = mine && s.cities.length ? o.deep : 0
     u.uComplete.value = p.complete ? (1 - o.deep) ** 2 : 0
     u.uDim.value = dim * lerp(1, world.type === 3 ? .62 : .85, o.deep); u.uDeep.value = o.deep
     // Terrain, rings and scars share local coordinates with the route.
@@ -855,15 +887,23 @@ function makeTrails() {
         float calm = smoothstep(1.6,3.,uFinale);
         pulse = mix(pulse, .22, calm);
         float bright = surfaceBrightness();
-        float shade = .79 * bright * exp(-5.6*d*d);
+        float shade = 0.;
         float width = clamp(.64 * fwidth(h), .10, .38);
         float core = exp(-d*d / (width*width));
         float haze = .13 * exp(-d*d * 9.);
         vec3 tint = mix(vec3(.48,.69,1.), vec3(.025,.32,1.), bright);
         vec3 glow = tint * (core + haze) * (.57 + .64 * pulse);
-        if (vStyle.x > .5) {
+        if (vStyle.x < .5) {
+          // A dark bed, blue carriageway and a thin luminous centre. Keep
+          // the night route and the elevated agent ribbons independent.
+          float bed = exp(-3.6*d*d);
+          float lane = exp(-d*d / (width*width + .052));
+          shade = .94 * bright * bed;
+          vec3 highway = vec3(.006,.017,.046) * bed + vec3(.012,.13,.65) * lane
+                       + vec3(.21,.61,.88) * core * (.57 + .48 * pulse);
+          glow = mix(glow, highway, bright);
+        } else {
           float rays = .72 + .18 * sin(x * 47. + phase + uTime) + .1 * sin(x * 93. - uTime);
-          shade = 0.;
           rays = mix(rays, .8, calm);
           tint = mix(vec3(.035,1.,.68), vec3(.48,.18,1.), smoothstep(-.15,.72,h));
           glow = .62 * tint * rays * (exp(-d * 18.) + .51 * pow(1. - d, 2.)) * (.88 + pulse);
@@ -921,7 +961,58 @@ function stepTrails(s) {
 
 // Each short street joins two points on the globe. Expand it in view space
 // so even a subpixel road has a soft edge, with a brighter window at its end.
-let streets, streetShade
+// Splat one soft block per street into a shared atlas before shading the
+// planet. Max blending prevents dense capitals from accumulating black halos.
+let streets, streetShade, blocks, settledCities
+const STREET_GROWTH = `
+  float streetGrowth(vec3 age, float arrival) {
+    float growth = max(smoothstep(0.,.27,age.x - arrival),
+                       smoothstep(0.,.32,age.y - .205 * arrival));
+    if (age.z < .5) return growth;
+    float expansion = smoothstep(0.,.24,age.y - .56 * clamp(arrival / 3.7,0.,1.));
+    return max(age.z < 1.5 ? growth : 0., expansion);
+  }`
+function makeBlocks() {
+  blocks = new THREE.Mesh(streets.geometry, new THREE.ShaderMaterial({
+    transparent: true, depthTest: false, depthWrite: false,
+    blending: THREE.CustomBlending, blendEquation: THREE.MaxEquation,
+    blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
+    vertexShader: `
+      ${PROJECT_CITY}
+      ${STREET_GROWTH}
+      attribute vec3 aStart, aEnd, aAge;
+      attribute vec4 aTiming, aColor;
+      varying vec2 vOffset;
+      varying float vStrength;
+      void main() {
+        vec2 start = cityUV(normalize(aStart)), end = cityUV(normalize(aEnd));
+        float growth = streetGrowth(aAge,aTiming.y);
+        vStrength = growth * clamp(aColor.a,0.,1.) * (.68 + .32 * aTiming.w);
+        // Correct for projection stretch along and across meridians.
+        vec3 n = normalize(aStart + aEnd);
+        vec2 radial = length(n.xz) > .001 ? normalize(n.xz) : vec2(1.,0.);
+        vec2 east = vec2(-radial.y,radial.x);
+        float lat = sqrt(.5 * (1. - n.y));
+        vec2 extent = .25 * vec2(lat,1. / lat);
+        vec2 delta = end - start;
+        vec2 span = vec2(dot(delta,radial),dot(delta,east)) / extent;
+        float radius = .023 + .014 * aTiming.w;
+        vOffset = uv * 2. - 1.;
+        vec2 size = radius + .5 * abs(span);
+        vec2 pad = size * extent * vOffset;
+        gl_Position = vec4(start + end - 1. + 2. * (pad.x * radial + pad.y * east),0.,1.);
+      }`,
+    fragmentShader: `
+      varying vec2 vOffset;
+      varying float vStrength;
+      void main() {
+        float r2 = dot(vOffset,vOffset);
+        gl_FragColor = vec4(vStrength * (1. - smoothstep(.0,1.,sqrt(r2))),0.,0.,1.);
+      }`,
+  }))
+  blocks.frustumCulled = false
+  landUse.add(blocks)
+}
 function streetGeometry(count) {
   const g = new THREE.InstancedBufferGeometry().copy(new THREE.PlaneGeometry(1, 1))
   const ib = new THREE.InstancedInterleavedBuffer(new Float32Array(count * 17), 17)
@@ -959,6 +1050,7 @@ function makeStreets() {
         vColor = vec4(pow(aColor.rgb,vec3(2.2)), aColor.a);
       }`,
     fragmentShader: `${SURFACE}
+      ${STREET_GROWTH}
       varying vec3 vRoad;
       varying vec4 vTiming, vColor;
       varying vec3 vAge;
@@ -973,17 +1065,15 @@ function makeStreets() {
         float wave = elapsed - .205 * arrival;
         float settle = smoothstep(0.,.32,wave);
         float flash = settle * (1. - smoothstep(.32,.64,wave));
-        float lit = max(smoothstep(0.,.27,age - arrival),settle);
+        float lit = streetGrowth(vAge,arrival);
         bool capital = vAge.z > .5;
         if (capital) {
           // Preserve existing gold streets, extend the roads, then bring
           // districts online from the centre out as the route wave arrives.
           float district = clamp(arrival / 3.7,0.,1.);
-          float expansion = smoothstep(0.,.24,elapsed - .56 * district);
           float powerOn = elapsed - (1.6 + .55 * district);
           settle = smoothstep(0.,.25,powerOn);
           flash = settle * (1. - smoothstep(.25,.78,powerOn));
-          lit = max(vAge.z < 1.5 ? lit : 0., expansion);
         }
         float bright = surfaceBrightness();
         float visible = lit * smoothstep(.08,1.3,span);
@@ -1024,17 +1114,18 @@ function makeStreets() {
   streets.add(streetShade)
   streets.renderOrder = -1
   network.add(streets)
+  makeBlocks()
 }
 function stepStreets(s) {
   const count = s.cities.reduce((n, c) => n + c.city.streets.length, 0)
   streets.visible = count > 0
-  if (!count) return
+  if (!s.cities.length) return
   streets.position.fromArray(s.focusP.pos)
   streets.rotation.y = -s.focusP.yaw
   streets.scale.setScalar(s.scale)
   if (streets.geometry.attributes.aStart.count < count) {
     streets.geometry.dispose()
-    streets.geometry = streetShade.geometry = streetGeometry(count * 2)
+    streets.geometry = streetShade.geometry = blocks.geometry = streetGeometry(count * 2)
   }
   const ib = streets.geometry.attributes.aStart.data
   let i = 0
@@ -1051,6 +1142,15 @@ function stepStreets(s) {
   }
   streets.geometry.instanceCount = count
   ib.clearUpdateRanges(); ib.addUpdateRange(0, i); ib.needsUpdate = true
+  // Once every road is fully visible, camera movement and drifting clouds
+  // only change how we sample this planet-local texture.
+  const settled = s.cities.every(c => c.elapsed >= 2 && c.gain >= 1)
+  if (settled && settledCities?.length === s.cities.length &&
+      s.cities.every((c, i) => c.city === settledCities[i])) return
+  settledCities = settled ? s.cities.map(c => c.city) : null
+  renderer.setRenderTarget(urban)
+  renderer.render(landUse, camera)
+  renderer.setRenderTarget(null)
 }
 
 // ───────────────────────── one frame
