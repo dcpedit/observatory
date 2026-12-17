@@ -1,9 +1,11 @@
-# project-hub
+# Observatory
+
+<img src="assets/observatory/observatory-128.png" width="64" alt="Observatory">
 
 A Claude Code mod with two parts:
 
-- **Projects pane.** A panel beside the chat that lists your projects and their sessions, shows which are running or waiting on you, and opens or starts sessions.
-- **Session Map.** A separate window that draws every project, session, prompt and tool call as a live 3D map you zoom through.
+- **Observatory pane.** A panel beside the chat that lists your projects and their sessions, shows which are running or waiting on you, and opens or starts sessions.
+- **Observatory map.** A separate window that draws every project, session, prompt and tool call as a live 3D map you zoom through.
 
 Built for the Claude desktop app on macOS. The pane also draws in the terminal; the map needs a desktop.
 
@@ -23,19 +25,22 @@ claude --plugin-dir /path/to/claude-mod
 
 Or name the folder in `CLAUDE_CODE_PLUGIN_DIRS`.
 
-## Projects pane
+The mod used to be called project-hub. On its first start as Observatory it copies what project-hub kept (pinned folders, what you have read, where new folders go) into its own store.
 
-Opens with the session. `/projects` shows or hides it.
+## Observatory pane
 
-- Find a project by typing; matching is fuzzy on name and path.
+Opens with the session. `/observatory`, or the Observatory button above the message box, shows or hides it. In the desktop app it is drawn in the map's console style: a night background, mono type, status tabs and numbered panels.
+
+- The tabs count what is running, what needs you, and how many projects and sessions there are.
+- **01 Recent** lists running sessions first, then ones that finished or are waiting on you, until you clear them. Unread ones are marked until you open them.
+- **02 Projects** lists projects newest first, each with a meter of its sessions. Find one by typing; matching is fuzzy on name and path.
 - Expand a project to see its sessions, open one, or start a new one.
-- Add an existing folder, or create a new folder and start a session in it.
-- **Recent** lists sessions that finished or are waiting on you, until you clear them.
-- **Running** lists sessions at work in other windows.
+- Add an existing folder, or create a new folder and start a session in it, from the icons in the top bar.
+- The pane always draws dark. Text fields keep the app's own text color, so they sit on a light strip to stay readable.
 
-## Session Map
+## Observatory map
 
-Type `/map`, or click the map icon in the pane's header. Nothing is started until you do.
+Type `/map`, or click the Observatory mark among the pane's top-bar icons. Nothing is started until you do.
 
 ### The four layers
 
@@ -67,7 +72,6 @@ A strip under the header lists every session that is running or waiting on you, 
 | Click a light (layer 4), on the map or in the log | Open its call: the full command or path and what it returned |
 | Enter, or the button by the prompt line | Open the session in Claude: the star you have marked, or else the one you are in |
 | **New session +** (layer 2) | Start a session in that project |
-| **classic**, top right | Switch to the first map (dots and lines), which is still at `/classic` |
 
 ### Reading it
 
@@ -109,7 +113,7 @@ A mod's pane can only draw the elements Claude Code provides, with no canvas, wh
 
 Everything. The server listens on `127.0.0.1` only.
 
-- Every write to the server needs a token. The server writes it to `~/.claude/project-hub-map/server.json` (readable only by you); the mod reads it from disk and the page has it inlined.
+- Every write to the server needs a token. The server writes it to `~/.claude/observatory/server.json` (readable only by you); the mod reads it from disk and the page has it inlined.
 - The server rejects requests whose `Host` is not its own, so a web page cannot reach it by pointing its own name at your machine.
 - The mod sends session titles, project paths, status and tool names. It never sends prompt text.
 - Transcripts are read by the server directly, so prompt text, tool inputs and the first lines of tool output appear in the map window.
@@ -121,7 +125,7 @@ Everything. The server listens on `127.0.0.1` only.
 - A long transcript is read from its last 32 MB. Calls from before that are grouped under one prompt, "(earlier in this session)".
 - An opened call shows up to 900 characters of its input and 12 lines of its output.
 - The activity panel on layers 1 and 2 only hears sessions that have the mod loaded.
-- The map needs WebGL 2 and uses more GPU than the classic map. It draws at half rate when nothing is happening, stops while the window is hidden, and lowers its resolution on a machine that cannot keep up.
+- The map needs WebGL 2 and uses a fair amount of GPU. It draws at half rate when nothing is happening, stops while the window is hidden, and lowers its resolution on a machine that cannot keep up.
 - Planets creep along their orbits, so a label in a solar system does not stay in one spot for ever.
 
 ## Trying the map without the mod
@@ -132,14 +136,15 @@ node companion/server.mjs --demo --open
 
 This serves made-up projects with sessions that keep working, on port 47615. In the map window's console, `window.__map` exposes `go`, `jumpTo` and `state()` for moving between layers and inspecting what is drawn.
 
-Server options: `--port <n>` (or `SESSION_MAP_PORT`), `--data <dir>` for where `server.json` goes, `--demo`, `--open`.
+Server options: `--port <n>` (or `OBSERVATORY_PORT`), `--data <dir>` for where `server.json` goes, `--demo`, `--open`.
 
 ## Development
 
 ```
 .claude-plugin/plugin.json   manifest
 hooks/register.tsx           the mod: events, commands, the pane
-hooks/rich.tsx               the pane as the desktop app draws it
+hooks/rich.tsx               the pane as the desktop app draws it, in the map's palette
+hooks/logo.ts                the Observatory mark, generated from assets/observatory
 hooks/data.ts                parsing session records and transcripts (no engine calls)
 hooks/companion.ts           starting the map server and pushing to it
 types/index.d.ts             the contract for what the mod keeps in state
@@ -155,8 +160,9 @@ companion/space/galaxy.js    seeded spiral arms, session placement and project f
 companion/space/world.js     seeded planet profiles, call positions and fractures
 companion/space/util.js      shared math
 companion/vendor/three/      three.js 0.187 (MIT), only the files the map imports
-companion/map.html           the classic map, served at /classic
 tests/pane.test.tsx          pane tests
+tests/*.test.mjs             map tests (node --test)
+assets/observatory/          the logo: full colour, mono, PNG sizes
 ```
 
 ```bash
@@ -171,9 +177,13 @@ claude plugin validate .
 claude plugin test .
 ```
 
+```bash
+node --test tests/*.mjs
+```
+
 Known issues:
 
-- The three pane tests fail. The test kit refuses a `Box` inside a `Button` on the desktop surface, which the header's icon buttons use.
+- The pane tests need Claude Code 2.1.347 or later. Older test kits refuse a `Box` inside a `Button` on the desktop surface, which the pane uses throughout.
 - `claude plugin validate` warns that `timeoutMs` is not a fetch option, though the project's own type-check accepts it.
 - There is no licence file yet.
 

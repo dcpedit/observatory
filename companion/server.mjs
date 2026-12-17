@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The Session Map's companion: a tiny localhost server the mod pushes to and the map
+// Observatory's companion: a tiny localhost server the mod pushes to and the map
 // window reads from. No dependencies.
 //
 //   mod ──POST /state, /event──▶ server ──SSE /events──▶ window
@@ -30,12 +30,11 @@ const opt = (name, fallback) => {
   return i >= 0 && args[i + 1] ? args[i + 1] : fallback
 }
 
-const PORT = Number(opt('port', process.env.SESSION_MAP_PORT ?? 47615))
-const DATA = opt('data', join(homedir(), '.claude', 'project-hub-map'))
+const PORT = Number(opt('port', process.env.OBSERVATORY_PORT ?? 47615))
+const DATA = opt('data', join(homedir(), '.claude', 'observatory'))
 const INFO = join(DATA, 'server.json')
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PAGE = join(HERE, 'space.html') // the map, as a universe
-const CLASSIC = join(HERE, 'map.html') // the first map: dots and lines, at /classic
 const STATIC = { '/space/': join(HERE, 'space'), '/vendor/': join(HERE, 'vendor') } // the page's own code, and three.js
 const IDLE_EXIT_MS = 30 * 60_000
 const MAX_BODY = 2 * 1024 * 1024
@@ -116,10 +115,10 @@ const server = createServer(async (req, res) => {
   const host = req.headers.host ?? ''
   if (host !== `127.0.0.1:${PORT}` && host !== `localhost:${PORT}`) return json(res, 403, { error: 'host' })
 
-  if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { ok: true, app: 'session-map', clients: clients.size })
+  if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { ok: true, app: 'observatory', clients: clients.size })
 
-  if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/classic')) {
-    const html = readFileSync(url.pathname === '/' ? PAGE : CLASSIC, 'utf8').replace('__TOKEN__', token).replace('"__DEMO__"', DEMO ? 'true' : 'false')
+  if (req.method === 'GET' && url.pathname === '/') {
+    const html = readFileSync(PAGE, 'utf8').replace('__TOKEN__', token).replace('"__DEMO__"', DEMO ? 'true' : 'false')
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
     return res.end(html)
   }
@@ -468,7 +467,7 @@ server.listen(PORT, '127.0.0.1', () => {
     mkdirSync(DATA, { recursive: true, mode: 0o700 })
     writeFileSync(INFO, JSON.stringify({ port: PORT, token, pid: process.pid, startedAt: Date.now() }), { mode: 0o600 })
   }
-  console.log(`session map on http://127.0.0.1:${PORT}/`)
+  console.log(`observatory on http://127.0.0.1:${PORT}/`)
   if (DEMO) startDemo()
   if (flag('open')) execFile('open', [`http://127.0.0.1:${PORT}/`], () => {})
 })

@@ -1,4 +1,4 @@
-// The Session Map as a universe: what is where, what it means, the labels, the console, the live data.
+// The Observatory map as a universe: what is where, what it means, the labels, the console, the live data.
 // What it all looks like is scene.js.
 import { orbitSweep, worldFor, fractureStrength, callSites, PLANET_R } from './world.js'
 import { frameProjects, overviewPitch, overviewYaw, galaxyFor, galaxyPitch, sessionSites } from './galaxy.js'
@@ -1349,7 +1349,7 @@ function tickClock() {
 }
 tickClock()
 setInterval(tickClock, 1000)
-if (DEMO) document.title = 'Session Map (demo)'
+if (DEMO) document.title = 'Observatory (demo)'
 resize(); build([]); chrome(); connect(); requestAnimationFrame(frame)
 window.__map = { go, jumpTo, mark, state: () => ({ level, focus, hover, clusters, sessions, prompts, chain, cam, focusS, focusP, thought }) } // for trying things from the console
 

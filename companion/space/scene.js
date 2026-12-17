@@ -1,4 +1,4 @@
-// The scenery of the Session Map: everything drawn in 3D. main.js decides where things are and
+// The scenery of the Observatory map: everything drawn in 3D. main.js decides where things are and
 // what they mean; this file decides what they look like.
 //
 //   sky        a nebula painted once into a cube, and far stars

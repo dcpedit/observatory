@@ -1,4 +1,4 @@
-// The Session Map: a companion window drawn outside the app, fed from here.
+// The Observatory map: a companion window drawn outside the app, fed from here.
 //
 // The mod is the side that calls out. It starts companion/server.mjs (a localhost-only
 // server) on demand, posts what it knows, and the window reads that over SSE. Until
@@ -17,7 +17,7 @@ let info: Info | undefined
 let lastState = ''
 let lastEventAt = 0
 
-const infoPath = (home: string) => `${home}/.claude/project-hub-map/server.json`
+const infoPath = (home: string) => `${home}/.claude/observatory/server.json`
 
 async function readInfo($: EngineInterface, home: string): Promise<Info | undefined> {
   const text = await $.fs.read(infoPath(home)).catch(() => undefined)
@@ -35,7 +35,7 @@ const base = (i: Info) => `http://127.0.0.1:${i.port}`
 
 async function isUp($: EngineInterface, i: Info): Promise<boolean> {
   const r = await $.http.fetch(`${base(i)}/health`, { timeoutMs: 1500 }).catch(() => undefined)
-  return r?.ok === true && r.text.includes('session-map')
+  return r?.ok === true && r.text.includes('observatory')
 }
 
 async function post($: EngineInterface, home: string, path: string, body: unknown): Promise<boolean> {
@@ -131,7 +131,7 @@ export async function openMap($: EngineInterface, home: string, projects: Projec
   const app = await $.process
     .run(['open', '-na', 'Google Chrome', '--args', `--app=${url}`, '--window-size=920,1100'], { timeoutMs: 10_000 })
     .catch(() => undefined)
-  if (app?.exitCode === 0) return 'Session Map opened.'
+  if (app?.exitCode === 0) return 'Observatory map opened.'
   const tab = await $.process.run(['open', url], { timeoutMs: 10_000 }).catch(() => undefined)
-  return tab?.exitCode === 0 ? 'Session Map opened in your browser.' : `Could not open a window. The map is at ${url}`
+  return tab?.exitCode === 0 ? 'Observatory map opened in your browser.' : `Could not open a window. The map is at ${url}`
 }

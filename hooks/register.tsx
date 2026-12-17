@@ -23,11 +23,12 @@ import {
 import type { Kind, Live, Record_ } from './data'
 import { openMap, pushEvent, pushState } from './companion'
 import { drawGlance, drawRich } from './rich'
+import { logoTile } from './logo'
 import type { Actions, View } from './rich'
 import type { PaneUi, Project, Session } from '../types'
 
-const PANE = 'project-hub'
-const TITLE = 'Projects'
+const PANE = 'observatory'
+const TITLE = 'Observatory'
 const REFRESH_MS = 10_000
 // With nothing new, redraw only as often as an age can change: each redraw of a pane
 // someone is scrolling can move it under them.
@@ -36,10 +37,10 @@ const TAIL_BYTES = 256 * 1024
 const PROJECTS_SHOWN = 25
 const SESSIONS_SHOWN = 6
 
-const projects = atom({ plugin: 'project-hub', key: 'projects' } as const, [] as Project[], { shape: 'projects-1' })
-const seen = atom({ plugin: 'project-hub', key: 'seen' } as const, {} as Record<string, number>, { shape: 'seen-1' })
-const opened = atom({ plugin: 'project-hub', key: 'opened' } as const, {} as Record<string, number>, { shape: 'opened-1' })
-const ui = atom({ plugin: 'project-hub', key: 'ui' } as const, { query: '', expanded: [], showAll: [], form: null } as PaneUi, {
+const projects = atom({ plugin: 'observatory', key: 'projects' } as const, [] as Project[], { shape: 'projects-1' })
+const seen = atom({ plugin: 'observatory', key: 'seen' } as const, {} as Record<string, number>, { shape: 'seen-1' })
+const opened = atom({ plugin: 'observatory', key: 'opened' } as const, {} as Record<string, number>, { shape: 'opened-1' })
+const ui = atom({ plugin: 'observatory', key: 'ui' } as const, { query: '', expanded: [], showAll: [], form: null } as PaneUi, {
   shape: 'ui-1',
 })
 
@@ -261,16 +262,46 @@ async function createFolder($: EngineInterface, start: boolean) {
 
 async function showMap($: EngineInterface, list: Project[]) {
   const said = await openMap($, home, list).catch(() => 'Could not open the map')
-  if (!said.startsWith('Session Map opened')) $.ui.toast(said)
+  if (!said.startsWith('Observatory map opened')) $.ui.toast(said)
 }
 
 const toggle = (list: string[], v: string) => (list.includes(v) ? list.filter(x => x !== v) : [...list, v])
 
+// Shows the pane, or hides it when it is showing. Answers what it did.
+async function togglePane($: EngineInterface): Promise<string> {
+  if ((await $.ui.panes()).some(p => p.id === PANE && p.isPlaced)) {
+    await $.ui.close({ id: PANE })
+    return 'Observatory closed.'
+  }
+  await refresh($)
+  await $.ui.open({ id: PANE, title: TITLE, focus: true })
+  return 'Observatory opened.'
+}
+
+// The mod was called project-hub; its store was a file of that name. The first start as
+// Observatory copies what it kept (pinned folders, what was read) so nothing is lost.
+async function migrateStore($: EngineInterface) {
+  if ((await $.store.get(K_SINCE).catch(() => 0)) !== undefined) return
+  const dir = `${home}/.claude/plugins/store`
+  const old = (await $.fs.list(dir).catch(() => [])).find(f => f.name.startsWith('project-hub_') && f.name.endsWith('.json'))
+  if (!old) return
+  const text = await $.fs.read(`${dir}/${old.name}`).catch(() => undefined)
+  if (typeof text !== 'string') return
+  let kept: Record<string, unknown>
+  try {
+    kept = JSON.parse(text)
+  } catch {
+    return
+  }
+  for (const key of [K_PINNED, K_SEEN, K_OPENED, K_SINCE, K_PARENT]) if (kept[key] !== undefined) await $.store.set(key, kept[key] as never)
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     home = (await $.env.get('HOME')) ?? ''
-    await $.command.register({ name: 'projects', description: 'Show or hide the Projects pane' })
-    await $.command.register({ name: 'map', description: 'Open the Session Map: a live 3D window of every project and session' })
+    await migrateStore($).catch(() => {})
+    await $.command.register({ name: 'observatory', description: 'Show or hide the Observatory pane' })
+    await $.command.register({ name: 'map', description: 'Open the Observatory map: a live 3D window of every project and session' })
     // "Recent" starts out showing the last 24h, not everything ever
     const s = await $.store.get(K_SINCE).catch(() => undefined)
     if (typeof s === 'number') since = s
@@ -290,14 +321,50 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('command.run', { command: 'projects' }, async $ => {
-    if ((await $.ui.panes()).some(p => p.id === PANE && p.isPlaced)) {
-      await $.ui.close({ id: PANE })
-      return { text: 'Projects pane closed.' }
+  on('command.run', { command: 'observatory' }, async $ => ({ text: await togglePane($) }))
+
+  // A standing button above the message box: the pane's toggle, with what is waiting in it.
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    if (e.props.hasSurvey) return next(e)
+    const all = await read($, projects)
+    const now = await $.clock.now()
+    const openedAt = await read($, opened)
+    const unread = finishedOf(all, await read($, seen), since, now).filter(s => isUnread(s, openedAt)).length
+    const running = runningOf(all).length
+    const press = () => togglePane($).catch(() => $.ui.toast('Could not toggle Observatory'))
+    if (e.surface === 'desktop') {
+      const { Box, Text, Button, Svg } = $.ui.resolve(e) as Elements['desktop']
+      return (
+        <Box flexDirection="row">
+          <Button key="toggle-pane" label="Show or hide Observatory" plain onPress={press}>
+            <Box flexDirection="row" alignItems="center" gap="xs">
+              <Svg source={logoTile(16)} alt="Observatory" width={16} height={16} />
+              <Text size="footnote" weight="medium">
+                Observatory
+              </Text>
+              {unread > 0 && (
+                <Text size="caption" color="success" tabular>
+                  {unread} unread
+                </Text>
+              )}
+              {running > 0 && (
+                <Text size="caption" color="claude" tabular>
+                  {running} running
+                </Text>
+              )}
+            </Box>
+          </Button>
+        </Box>
+      )
     }
-    await refresh($)
-    await $.ui.open({ id: PANE, title: TITLE, focus: true })
-    return { text: 'Projects pane opened.' }
+    const { Button, Text } = $.ui.resolve(e)
+    return (
+      <Button key="toggle-pane" label="Show or hide Observatory" plain onPress={press}>
+        Observatory
+        {unread > 0 ? <Text color="success"> · {unread} unread</Text> : ''}
+        {running > 0 ? <Text color="claude"> · {running} running</Text> : ''}
+      </Button>
+    )
   })
 
   on('command.run', { command: 'map' }, async $ => {
@@ -411,21 +478,9 @@ export const register: Register = on => {
       )
     }
 
-    // ── header: search + add/create
+    // ── header: add/create
     const header = (
       <Box flexDirection="column" gap={1}>
-        <Input
-          key="search"
-          placeholder="Find a project…"
-          value={u.query}
-          submitLabel="open"
-          autoFocus
-          onInput={v => void update($, ui, x => ({ ...x, query: v }))}
-          onSubmit={v => {
-            const top = matchProjects(all, v)[0]
-            if (top) void update($, ui, x => ({ ...x, expanded: [top.path, ...x.expanded.filter(p => p !== top.path)] }))
-          }}
-        />
         <Box flexDirection="row" gap={1}>
           <Button key="add-folder" onPress={() => void addExisting($).catch(() => $.ui.toast('Could not add that folder'))}>
             Add folder…
@@ -489,19 +544,21 @@ export const register: Register = on => {
       </Box>
     )
 
-    // ── recent + running, always on top
+    // ── recent: what is running first, then what stopped
+    const recent = running.length + finished.length
     const activity = (
       <Box flexDirection="column">
         <Box flexDirection="row" justifyContent="space-between">
-          <Text bold>Recent {finished.length > 0 ? `· ${finished.length}` : ''}</Text>
+          <Text bold>Recent {recent > 0 ? `· ${recent}` : ''}</Text>
           {finished.length > 0 && (
             <Button key="clear-finished" plain dimColor onPress={() => markSeen($, finished)}>
               Clear
             </Button>
           )}
         </Box>
-        {finished.length === 0 && <Text dimColor>No recent sessions.</Text>}
-        {finished.slice(0, 12).map(s => (
+        {recent === 0 && <Text dimColor>No recent sessions.</Text>}
+        {running.slice(0, 12).map(s => sessionRow('r-', s, true))}
+        {finished.slice(0, Math.max(0, 12 - running.length)).map(s => (
           <Box key={`fr-${s.appId}`} flexDirection="row" gap={1}>
             {sessionRow('f-', s, true, isUnread(s, openedAt))}
             <Button key={`x-${s.appId}`} label="Remove from Recent" plain dimColor onPress={() => markSeen($, [s])}>
@@ -509,12 +566,6 @@ export const register: Register = on => {
             </Button>
           </Box>
         ))}
-        {running.length > 0 && (
-          <Box flexDirection="column" marginTop={1}>
-            <Text bold>Running · {running.length}</Text>
-            {running.map(s => sessionRow('r-', s, true))}
-          </Box>
-        )}
       </Box>
     )
 
@@ -575,6 +626,18 @@ export const register: Register = on => {
             Projects · {matched.length}
             {u.query.trim() ? ` matching “${u.query.trim()}”` : ''}
           </Text>
+        <Input
+          key="search"
+          placeholder="Find a project…"
+          value={u.query}
+          submitLabel="open"
+          autoFocus
+          onInput={v => void update($, ui, x => ({ ...x, query: v }))}
+          onSubmit={v => {
+            const top = matchProjects(all, v)[0]
+            if (top) void update($, ui, x => ({ ...x, expanded: [top.path, ...x.expanded.filter(p => p !== top.path)] }))
+          }}
+        />
           {matched.length === 0 && <Text dimColor>No project matches. Use Add folder… to add one.</Text>}
           {shown.map(projectBlock)}
           {!showAllProjects && matched.length > PROJECTS_SHOWN && (

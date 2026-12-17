@@ -1,11 +1,11 @@
 import { expect, test } from 'claude-code/testing'
 
 const PANE = {
-  plugin: 'project-hub',
+  plugin: 'observatory',
   component: 'Pane',
-  requestId: 'project-hub',
+  requestId: 'observatory',
   props: {
-    title: 'Projects',
+    title: 'Observatory',
     isFocused: false,
     bodyColumns: 50,
     placement: 'dock',
@@ -29,7 +29,7 @@ test('the pane draws empty, and New folder opens its form', async ($, on) => {
   on('clock.now', () => ({ value: 1000 }))
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    expect((await ui.find({ type: 'Text', text: /Projects · 0/ }))?.text).toMatch(/Projects · 0/)
+    expect((await ui.find({ type: 'Text', text: /Projects · 0|# 0 projects/ }))?.text).toMatch(/Projects · 0|# 0 projects/)
     await ui.press({ key: 'new-folder' })
     expect(await ui.find({ key: 'new-name' })).toBeDefined()
     await ui.press({ key: 'create-cancel' })
@@ -84,4 +84,18 @@ test('a Recent row is unread until it is opened', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: /1 unread/ })).toBeUndefined()
   expect(await ui.find({ key: 'f-local_a1' })).toBeDefined()
   await ui.unmount()
+})
+
+test('the row above the prompt holds the pane toggle', async ($, on) => {
+  on('clock.now', () => ({ value: 1000 }))
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({
+      plugin: 'observatory',
+      component: 'AbovePrompt',
+      surface,
+      props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 80, scroll: { offset: 0, bodyRows: 10 }, view: {} },
+    })
+    expect(await ui.find({ key: 'toggle-pane' })).toBeDefined()
+    await ui.unmount()
+  }
 })

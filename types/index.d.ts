@@ -35,7 +35,7 @@ export type PaneUi = {
 
 declare module 'claude-code' {
   interface PluginState {
-    'project-hub': {
+    observatory: {
       projects: Shaped<Project[]>
       seen: Shaped<Record<string, number>>
       /** when each session was last opened from the pane, by app id */

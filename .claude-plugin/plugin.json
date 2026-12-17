@@ -1,6 +1,6 @@
 {
-  "name": "project-hub",
+  "name": "observatory",
   "version": "0.1.0",
-  "description": "A Projects pane: find a project, open or start its sessions, add or create project folders, and see which sessions just finished.",
+  "description": "Observatory: a pane of your projects and sessions beside the chat, and a live 3D map of everything they do.",
   "types": "./types/index.d.ts"
 }
