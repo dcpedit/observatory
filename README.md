@@ -56,7 +56,7 @@ The mod used to be called project-hub. On its first start as Observatory it copi
 
 ## Observatory pane
 
-<img src="assets/screenshots/pane.png" width="420" alt="The Observatory pane in demo mode: running and waiting sessions under Recent, and projects with session meters">
+![The Claude desktop app with the Observatory pane beside the chat and the Observatory bar above the message box, in demo mode](assets/screenshots/app.png)
 
 Opens with the session. `/observatory`, or the Observatory button above the message box, shows or hides it. In the desktop app it is drawn in the map's console style: a night background, mono type, status tabs and numbered panels.
 
