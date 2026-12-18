@@ -27,6 +27,16 @@ export function systemVisibility(depth) {
   return 1 - t * t * (3 - 2 * t)
 }
 
+// Bloom falls away quickly below its brightness threshold. Soften the
+// photosphere first, then let the halo outlast the disk in either direction.
+export function sunTransition(depth) {
+  const fade = (start, end) => {
+    const t = Math.max(0, Math.min(1, (depth - start) / (end - start)))
+    return 1 - t * t * (3 - 2 * t)
+  }
+  return { detail: fade(0, .22), disk: fade(.22, .66), halo: fade(.34, .84) }
+}
+
 // Choose the equivalent angle nearest the current globe orientation,
 // including prompts whose route has already wrapped around several times.
 export function nearestAngle(angle, current) {

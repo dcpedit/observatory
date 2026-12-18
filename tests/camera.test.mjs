@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { entrySlope, flightFrame, flightProgress, nearestAngle, systemVisibility, wheelGuard, wheelTail, zoomPace, zoomWeight } from '../companion/space/camera.js'
+import { entrySlope, flightFrame, flightProgress, nearestAngle, sunTransition, systemVisibility, wheelGuard, wheelTail, zoomPace, zoomWeight } from '../companion/space/camera.js'
 import { orbitSweep, orbitUnit, planetRadius, PLANET_R } from '../companion/space/world.js'
 
 const levels = [
@@ -165,4 +165,21 @@ test('the system fades before surface captions appear and returns on departure',
     last = visibility
   }
   assert.ok(systemVisibility(.4) > .4 && systemVisibility(.4) < .6)
+})
+
+test('sunspots vanish before the disk dims and the halo outlasts the disk', () => {
+  let previous = sunTransition(0)
+  assert.deepEqual(previous, { detail: 1, disk: 1, halo: 1 })
+  for (let i = 1; i <= 100; i++) {
+    const next = sunTransition(i / 100)
+    for (const key of ['detail', 'disk', 'halo']) {
+      assert.ok(next[key] <= previous[key] && next[key] >= 0)
+      assert.ok(previous[key] - next[key] < .07)
+    }
+    if (next.disk < 1) assert.equal(next.detail, 0)
+    assert.ok(next.halo >= next.disk)
+    previous = next
+  }
+  assert.ok(sunTransition(.66).halo > 0)
+  assert.deepEqual(previous, { detail: 0, disk: 0, halo: 0 })
 })

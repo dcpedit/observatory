@@ -9,6 +9,7 @@
 //   planets    one per prompt, with rings and moons
 //   streets    branching roads and windows on the globe
 //   trails     one luminous path per connection, rising into aurorae for agent branches
+import { sunTransition } from './camera.js'
 import { armAngle, galaxyFor } from './galaxy.js'
 import { planetRadius, sunlight, worldFor } from './world.js'
 import * as THREE from 'three'
@@ -475,9 +476,9 @@ export function spriteBuf(n) {
 let sun, corona, glare
 function makeSun() {
   sun = new THREE.Mesh(new THREE.SphereGeometry(1, 64, 40), new THREE.ShaderMaterial({
-    uniforms: { uTime, uOpacity: { value: 1 }, uColor: { value: new THREE.Vector3(1, .8, .5) }, uGain: { value: 1 } },
+    uniforms: { uTime, uDetail: { value: 1 }, uOpacity: { value: 1 }, uColor: { value: new THREE.Vector3(1, .8, .5) }, uGain: { value: 1 } },
     vertexShader: `varying vec3 vObj, vN, vW; void main() { vObj = position; vN = normalize(mat3(modelMatrix) * normal); vec4 w = modelMatrix * vec4(position, 1.); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
-    fragmentShader: `uniform float uTime, uGain, uOpacity; uniform vec3 uColor; varying vec3 vObj, vN, vW; ${NOISE}
+    fragmentShader: `uniform float uTime, uGain, uOpacity, uDetail; uniform vec3 uColor; varying vec3 vObj, vN, vW; ${NOISE}
       void main() {
         vec3 n = normalize(vObj); float t = uTime * .04;
         float g = fbm(n * 7. + vec3(0., t, 0.)), g2 = fbm(n * 16. - vec3(t * 1.7, 0., t));
@@ -485,7 +486,11 @@ function makeSun() {
         float ndv = max(dot(normalize(vN), normalize(cameraPosition - vW)), 0.);
         vec3 col = uColor * (.9 + 2.6 * g * g2) * (.5 + .5 * sqrt(ndv)) * (1. - .55 * spots);
         col += vec3(1., .92, .75) * pow(g2, 3.) * 1.6 + uColor * pow(1. - ndv, 2.) * .6;
-        gl_FragColor = vec4(col * uGain, uOpacity);
+        // Dissolve the sharp limb and sunspots into a soft, luminous core
+        // while the sun is still bright enough to bloom.
+        vec3 core = mix(uColor, vec3(1.), .28) * (1.45 + .65 * ndv);
+        float edge = mix(smoothstep(0., .93, ndv * ndv), 1., uDetail);
+        gl_FragColor = vec4(mix(core, col, uDetail) * uGain, uOpacity * edge);
       }`,
   }))
   corona = makeGlow(4.5, .16); glare = makeGlow(6, .3)
@@ -495,19 +500,22 @@ function makeSun() {
 const light = new THREE.Vector3(1, 0, 0) // from the world you are over, toward its sun
 function stepSun(s) {
   const on = !!(s.sun && s.sun.amt > .01) // a real false: three.js hides only what is exactly false, and draws a null
-  sun.visible = corona.visible = on && s.systemAlpha > .001
+  const { detail, disk, halo } = sunTransition(s.deep)
+  sun.visible = on && disk > 0
+  corona.visible = on && halo > 0
   glare.visible = on && !!s.focusP && s.deep > .55
   if (!on) return
   const c = lin(s.sun.color), p = s.sun.pos, beat = s.sun.live ? Math.sin(s.time * 2.4) * .05 : 0
   // Keep the disk at orbital scale while it fades into the horizon light.
-  sun.material.uniforms.uOpacity.value = s.systemAlpha
-  sun.material.transparent = s.systemAlpha < 1
-  sun.material.depthWrite = s.systemAlpha === 1
+  sun.material.uniforms.uDetail.value = detail
+  sun.material.uniforms.uOpacity.value = disk
+  sun.material.transparent = detail < 1
+  sun.material.depthWrite = detail === 1
   sun.position.set(p[0], p[1], p[2]); sun.scale.setScalar(Math.max(1e-4, SUN_R * s.sun.amt))
   sun.material.uniforms.uColor.value.set(c[0], c[1], c[2]); sun.material.uniforms.uGain.value = 1.2 + beat * 3
   corona.position.copy(sun.position)
   const cu = corona.material.uniforms
-  cu.uColor.value.set(c[0], c[1], c[2]); cu.uGain.value = .55 * s.sun.amt * s.systemAlpha; cu.uSize.value = SUN_R * (5.5 + beat * 8) * s.sun.amt
+  cu.uColor.value.set(c[0], c[1], c[2]); cu.uGain.value = .55 * s.sun.amt * halo; cu.uSize.value = SUN_R * (5.5 + beat * 8) * s.sun.amt
   if (glare.visible) {
     const f = s.focusP.pos, gu = glare.material.uniforms
     glare.position.set(f[0] + light.x * 40, f[1] + light.y * 40, f[2] + light.z * 40)
