@@ -20,6 +20,13 @@ export function flightFrame(from, to, progress) {
   }
 }
 
+// Hide the orbital context before the surface captions take over.
+// Keep this independent of magnification so both views share one camera.
+export function systemVisibility(depth) {
+  const t = Math.max(0, Math.min(1, (depth - .04) / .74))
+  return 1 - t * t * (3 - 2 * t)
+}
+
 // Choose the equivalent angle nearest the current globe orientation,
 // including prompts whose route has already wrapped around several times.
 export function nearestAngle(angle, current) {

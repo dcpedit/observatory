@@ -1,6 +1,6 @@
 // The Observatory map as a universe: what is where, what it means, the labels, the console, the live data.
 // What it all looks like is scene.js.
-import { entrySlope, flightFrame, flightProgress, nearestAngle, wheelGuard, wheelTail, zoomPace, zoomWeight } from './camera.js'
+import { entrySlope, flightFrame, flightProgress, nearestAngle, systemVisibility, wheelGuard, wheelTail, zoomPace, zoomWeight } from './camera.js'
 import { orbitUnit, planetRadius, orbitSweep, worldFor, fractureStrength, callSites, PLANET_R } from './world.js'
 import { frameProjects, overviewPitch, overviewYaw, galaxyFor, galaxyPitch, sessionSites } from './galaxy.js'
 import { CAPTION_AT, finalReply, finaleTime } from './completion.js'
@@ -454,13 +454,10 @@ stage.addEventListener('wheel', e => {
     if (inward && n) { lean(n.pos); if (cam.tDist < projectDist(focusC) * .45) go(2, n) }
     else if (!inward && cam.tDist > focusC.radius * 4.6 + 60) go(0)
   } else if (level === 2) {
-    const p = aim('prompt') || nearest(prompts.filter(p => p.scr), at)
-    // A system zoom stays star-centred until a planet is explicitly
-    // selected or the gesture crosses the surface entry threshold.
-    if (inward && p) {
-      if (focus === p) lean(p.pos)
-      if (cam.tDist < 2.2) go(3, p)
-    }
+    // The default is the innermost planet, just as for an active-session
+    // jump. Start tracking it on the first delta, exactly like a selection.
+    const p = aim('prompt') || prompts.at(-1)
+    if (inward && p) { lean(p.pos); if (cam.tDist < 2.2) go(3, p) }
     else if (!inward && cam.tDist > 16) go(1, focusC)
   } else if (!inward && cam.tDist > ORBIT_DIST * 1.7) go(2, focusS)
   if (level !== was) {
@@ -629,17 +626,13 @@ function frame(now) {
     n.scr = n.grow > .02 ? project(n.pos) : null
   }
   // planets: scene.js draws the worlds; here, how big each is, how plainly it shows, where it is on screen
-  // Keep the system in view through the approach. Only foreground
-  // neighbors need to disappear to avoid covering the surface.
-  const close = smooth((deep - .46) / .54)
-  const planetDepth = planet ? project(planet.pos)?.[2] ?? distance : distance
+  const systemAlpha = systemVisibility(deep)
   if (level >= 2) for (const p of prompts) {
     const live = promptLive(p)
     const brightness = .5 + .5 * Math.exp(-p.k / 10)
     p.alpha = lerp(p.alpha, p === planet ? lerp(brightness, 1, deep) : brightness, ease)
     p.scr = p.grow > .02 ? project(p.pos) : null
-    const behindPlanet = p.scr ? smooth((p.scr[2] - planetDepth) / (.35 + p.rad)) : 0
-    p.opacity = p === planet ? 1 : 1 - close * (1 - .42 * behindPlanet)
+    p.opacity = p === planet ? 1 : systemAlpha
     for (const scar of p.scars) {
       const t = scar.call
       const clock = p === focusP ? replay?.time : undefined
@@ -717,7 +710,7 @@ function frame(now) {
   }
 
   scene.render({
-    time, dt, eye, dist: distance, pxScale, level, deep, clusters, focusC, focusP: planet, prompts, chain: calls, cities, scale, hover, status: STATUS, nSprite: o / 10,
+    time, dt, eye, dist: distance, pxScale, level, deep, systemAlpha, clusters, focusC, focusP: planet, prompts, chain: calls, cities, scale, hover, status: STATUS, nSprite: o / 10,
     sun: level >= 2 && focusS ? { pos: focusS.pos, color: starColor(focusS), amt: sunAmt, live: focusS.session.status === 'running' } : null,
   })
 

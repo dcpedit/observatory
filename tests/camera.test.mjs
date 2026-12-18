@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { entrySlope, flightFrame, flightProgress, nearestAngle, wheelGuard, wheelTail, zoomPace, zoomWeight } from '../companion/space/camera.js'
+import { entrySlope, flightFrame, flightProgress, nearestAngle, systemVisibility, wheelGuard, wheelTail, zoomPace, zoomWeight } from '../companion/space/camera.js'
 import { orbitSweep, orbitUnit, planetRadius, PLANET_R } from '../companion/space/world.js'
 
 const levels = [
@@ -149,4 +149,20 @@ test('turning back mid-dive keeps the current physical distance', () => {
   const returning = flightFrame(mid, system, 0)
   close(mid.dist * mid.unit, returning.dist * returning.unit)
   close(returning.pan, 0)
+})
+
+test('the system fades before surface captions appear and returns on departure', () => {
+  const system = levels[2], surface = { ...levels[3], unit: .12 }
+  let last = 1
+  for (let i = 0; i <= 100; i++) {
+    const depth = flightFrame(system, surface, i / 100).glide
+    const reverse = 1 - flightFrame(surface, system, 1 - i / 100).glide
+    const visibility = systemVisibility(depth)
+    close(visibility, systemVisibility(reverse))
+    assert.ok(visibility <= last)
+    if (depth <= .04) close(visibility, 1)
+    if (depth >= .78) close(visibility, 0)
+    last = visibility
+  }
+  assert.ok(systemVisibility(.4) > .4 && systemVisibility(.4) < .6)
 })

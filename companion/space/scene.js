@@ -475,9 +475,9 @@ export function spriteBuf(n) {
 let sun, corona, glare
 function makeSun() {
   sun = new THREE.Mesh(new THREE.SphereGeometry(1, 64, 40), new THREE.ShaderMaterial({
-    uniforms: { uTime, uColor: { value: new THREE.Vector3(1, .8, .5) }, uGain: { value: 1 } },
+    uniforms: { uTime, uOpacity: { value: 1 }, uColor: { value: new THREE.Vector3(1, .8, .5) }, uGain: { value: 1 } },
     vertexShader: `varying vec3 vObj, vN, vW; void main() { vObj = position; vN = normalize(mat3(modelMatrix) * normal); vec4 w = modelMatrix * vec4(position, 1.); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
-    fragmentShader: `uniform float uTime, uGain; uniform vec3 uColor; varying vec3 vObj, vN, vW; ${NOISE}
+    fragmentShader: `uniform float uTime, uGain, uOpacity; uniform vec3 uColor; varying vec3 vObj, vN, vW; ${NOISE}
       void main() {
         vec3 n = normalize(vObj); float t = uTime * .04;
         float g = fbm(n * 7. + vec3(0., t, 0.)), g2 = fbm(n * 16. - vec3(t * 1.7, 0., t));
@@ -485,7 +485,7 @@ function makeSun() {
         float ndv = max(dot(normalize(vN), normalize(cameraPosition - vW)), 0.);
         vec3 col = uColor * (.9 + 2.6 * g * g2) * (.5 + .5 * sqrt(ndv)) * (1. - .55 * spots);
         col += vec3(1., .92, .75) * pow(g2, 3.) * 1.6 + uColor * pow(1. - ndv, 2.) * .6;
-        gl_FragColor = vec4(col * uGain, 1.);
+        gl_FragColor = vec4(col * uGain, uOpacity);
       }`,
   }))
   corona = makeGlow(4.5, .16); glare = makeGlow(6, .3)
@@ -495,20 +495,25 @@ function makeSun() {
 const light = new THREE.Vector3(1, 0, 0) // from the world you are over, toward its sun
 function stepSun(s) {
   const on = !!(s.sun && s.sun.amt > .01) // a real false: three.js hides only what is exactly false, and draws a null
-  sun.visible = corona.visible = on
-  glare.visible = on && s.deep > .02
+  sun.visible = corona.visible = on && s.systemAlpha > .001
+  glare.visible = on && !!s.focusP && s.deep > .55
   if (!on) return
   const c = lin(s.sun.color), p = s.sun.pos, beat = s.sun.live ? Math.sin(s.time * 2.4) * .05 : 0
+  // Keep the disk at orbital scale while it fades into the horizon light.
+  sun.material.uniforms.uOpacity.value = s.systemAlpha
+  sun.material.transparent = s.systemAlpha < 1
+  sun.material.depthWrite = s.systemAlpha === 1
   sun.position.set(p[0], p[1], p[2]); sun.scale.setScalar(Math.max(1e-4, SUN_R * s.sun.amt))
   sun.material.uniforms.uColor.value.set(c[0], c[1], c[2]); sun.material.uniforms.uGain.value = 1.2 + beat * 3
   corona.position.copy(sun.position)
   const cu = corona.material.uniforms
-  cu.uColor.value.set(c[0], c[1], c[2]); cu.uGain.value = .55 * s.sun.amt; cu.uSize.value = SUN_R * (5.5 + beat * 8) * s.sun.amt
-  if (s.focusP) {
-    // The glare belongs to the same physical star at every altitude.
-    const gu = glare.material.uniforms
-    glare.position.copy(sun.position)
-    gu.uColor.value.set(c[0], c[1], c[2]); gu.uGain.value = .65 * s.deep; gu.uSize.value = SUN_R * 7
+  cu.uColor.value.set(c[0], c[1], c[2]); cu.uGain.value = .55 * s.sun.amt * s.systemAlpha; cu.uSize.value = SUN_R * (5.5 + beat * 8) * s.sun.amt
+  if (glare.visible) {
+    const f = s.focusP.pos, gu = glare.material.uniforms
+    glare.position.set(f[0] + light.x * 40, f[1] + light.y * 40, f[2] + light.z * 40)
+    gu.uColor.value.set(c[0], c[1], c[2])
+    gu.uGain.value = 2.2 * THREE.MathUtils.smoothstep(s.deep, .55, 1)
+    gu.uSize.value = 26
   }
 }
 
@@ -864,13 +869,14 @@ function stepPlanets(s) {
       m.visible = o.mesh.visible && i < k.moons
       if (!m.visible) return
       const a = s.time * (.09 + i * .03) + world.ringPhase + i * 2.1
-      const d = R * (2.7 + i * .75)
+      // Ease the focused planet’s moons clear of the surface camera.
+      const d = R * (lerp(2.7, 6, o.deep) + i * .75)
       m.position.set(p.pos[0] + Math.cos(a) * d, p.pos[1] + Math.sin(a * .7 + i) * d * .12, p.pos[2] + Math.sin(a) * d)
       m.scale.setScalar(R * (.2 - i * .025))
     })
     // its orbit: brightest for the newest prompts, gone once you are down at a world
-    const rr = Math.hypot(p.pos[0] - star[0], p.pos[2] - star[2]), want = (1 - s.deep) * (.1 + .5 * Math.exp(-p.k / 6)) * Math.min(1, p.grow * 2) * (p === s.hover ? 1.8 : 1)
-    o.orbit.material.opacity = lerp(o.orbit.material.opacity, want, .1)
+    const rr = Math.hypot(p.pos[0] - star[0], p.pos[2] - star[2]), want = s.systemAlpha * (.1 + .5 * Math.exp(-p.k / 6)) * Math.min(1, p.grow * 2) * (p === s.hover ? 1.8 : 1)
+    o.orbit.material.opacity = Math.min(s.systemAlpha, lerp(o.orbit.material.opacity, want, .1))
     o.orbit.visible = o.orbit.material.opacity > .01
     o.orbit.position.set(star[0], star[1], star[2]); o.orbit.scale.setScalar(Math.max(1e-4, rr))
   }
