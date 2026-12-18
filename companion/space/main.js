@@ -1,7 +1,7 @@
 // The Observatory map as a universe: what is where, what it means, the labels, the console, the live data.
 // What it all looks like is scene.js.
 import { entrySlope, flightFrame, flightProgress, nearestAngle, wheelGuard, wheelTail, zoomPace, zoomWeight } from './camera.js'
-import { orbitSweep, worldFor, fractureStrength, callSites, PLANET_R } from './world.js'
+import { orbitUnit, planetRadius, orbitSweep, worldFor, fractureStrength, callSites, PLANET_R } from './world.js'
 import { frameProjects, overviewPitch, overviewYaw, galaxyFor, galaxyPitch, sessionSites } from './galaxy.js'
 import { CAPTION_AT, finalReply, finaleTime } from './completion.js'
 import { labelOrder, labelSide, clearSlot, drawCaption, drawLeader } from './labels.js'
@@ -306,7 +306,7 @@ $('seek').oninput = () => {
 $('stop').onclick = stopReplay
 
 // ───────────────────────── moving between layers
-const cam = { target: [0, 0, 0], yaw: overviewYaw, pitch: overviewPitch, dist: 520, off: [0, 0, 0], tYaw: overviewYaw, tPitch: overviewPitch, tDist: 520 }
+const cam = { unit: 1, target: [0, 0, 0], yaw: overviewYaw, pitch: overviewPitch, dist: 520, off: [0, 0, 0], tYaw: overviewYaw, tPitch: overviewPitch, tDist: 520 }
 const projectDist = c => c.gR * 2.12 // close enough that the whole set of sessions fills the view
 const SESSION_DIST = 3.9 // the star and its nearest half dozen orbits
 // what the camera is held to: it follows this as it moves, plus where zooming has leaned it
@@ -339,7 +339,7 @@ function go(lv, ref, shortcut = false) {
   }
   cam.flight = {
     waitFor: shortcut ? ref.id : null, start: performance.now(), depth: deep, target: cam.target.slice(),
-    yaw: cam.yaw, pitch: cam.pitch, dist: cam.dist,
+    yaw: cam.yaw, pitch: cam.pitch, dist: cam.dist, unit: cam.unit,
     duration: reduced ? 350 : entering ? 1450 : leaving ? 950 : 1150,
   }
   // Keep the departing network alive while the destination takes over input.
@@ -365,7 +365,7 @@ function go(lv, ref, shortcut = false) {
     cam.flight.turn = entering ? globe.yawTo : nearestAngle(globe.approach?.globe ?? cam.flight.globe, cam.flight.globe)
     if (leaving) globe.yawTo = cam.flight.turn
   }
-  cam.flight.end = { dist: cam.tDist, yaw: cam.tYaw, pitch: cam.tPitch }
+  cam.flight.end = { unit: lv === 3 ? orbitUnit(ref) : 1, dist: cam.tDist, yaw: cam.tYaw, pitch: cam.tPitch }
   const now = focusS && focusS.id
   if (now !== was) watch(now || null)
   chrome()
@@ -562,7 +562,7 @@ function frame(now) {
   const planet = focusP || cam.departing?.planet
   const calls = cam.departing?.calls || chain
   // Use the mesh's exact radius, including its birth animation, for every layer.
-  const scale = planet ? scene.planetRadius(planet, deep) / PLANET_R : 1
+  const scale = planet ? planetRadius(planet) / PLANET_R : 1
   if (planet) {
     // the globe turns to keep the newest light facing you; everything on and round it turns with it
     const yaw = replay ? replay.yaw : planet.yawTo
@@ -581,11 +581,15 @@ function frame(now) {
     cam.yaw = pose.yaw
     cam.pitch = pose.pitch
     cam.dist = pose.dist
+    cam.unit = pose.unit
     for (let i = 0; i < 3; i++) cam.target[i] = lerp(flight.target[i], base[i], pose.pan)
   } else {
     const turn = 1 - Math.exp(-dt * 5)
     cam.yaw = lerp(cam.yaw, cam.tYaw, turn)
     cam.pitch = lerp(cam.pitch, cam.tPitch, turn)
+    // Keep the same framing as a live prompt accumulates more work.
+    const unit = focusP ? orbitUnit(focusP) : 1
+    cam.unit = lerp(cam.unit, unit, ease)
     const wasDist = cam.dist
     cam.dist = Math.exp(lerp(Math.log(cam.dist), Math.log(cam.tDist), k))
     const pace = zoomPace(wasDist, cam.dist, cam.tDist, 1 - k)
@@ -597,10 +601,11 @@ function frame(now) {
     }
   }
   cam.held = held; cam.heldAt = base.slice()
-  const eye = [cam.target[0] + cam.dist * Math.cos(cam.pitch) * Math.sin(cam.yaw), cam.target[1] + cam.dist * Math.sin(cam.pitch), cam.target[2] + cam.dist * Math.cos(cam.pitch) * Math.cos(cam.yaw)]
-  VP = scene.look(eye, cam.target, Math.max(.005, cam.dist * .02), 6000)
+  const distance = cam.dist * cam.unit
+  const eye = [cam.target[0] + distance * Math.cos(cam.pitch) * Math.sin(cam.yaw), cam.target[1] + distance * Math.sin(cam.pitch), cam.target[2] + distance * Math.cos(cam.pitch) * Math.cos(cam.yaw)]
+  VP = scene.look(eye, cam.target, Math.max(.0005, distance * .02), 6000)
   const pxScale = H * scene.ratio / (2 * Math.tan(FOV / 2)), cssPx = pxScale / scene.ratio // device and css pixels per world unit, one unit away
-  const world = px => px * 2.5 * cam.dist / cssPx // a sprite this many css px across at the focus depth
+  const world = px => px * 2.5 * distance / cssPx // a sprite this many css px across at the focus depth
 
   for (const c of clusters) { c.scr = project(c.center); c.scrR = c.scr ? Math.max(18, c.gR * .8 * cssPx / c.scr[2]) : 0 }
 
@@ -624,11 +629,17 @@ function frame(now) {
     n.scr = n.grow > .02 ? project(n.pos) : null
   }
   // planets: scene.js draws the worlds; here, how big each is, how plainly it shows, where it is on screen
+  // Keep the system in view through the approach. Only foreground
+  // neighbors need to disappear to avoid covering the surface.
+  const close = smooth((deep - .46) / .54)
+  const planetDepth = planet ? project(planet.pos)?.[2] ?? distance : distance
   if (level >= 2) for (const p of prompts) {
     const live = promptLive(p)
     const brightness = .5 + .5 * Math.exp(-p.k / 10)
     p.alpha = lerp(p.alpha, p === planet ? lerp(brightness, 1, deep) : brightness, ease)
-    p.opacity = p === planet ? 1 : 1 - smooth(deep)
+    p.scr = p.grow > .02 ? project(p.pos) : null
+    const behindPlanet = p.scr ? smooth((p.scr[2] - planetDepth) / (.35 + p.rad)) : 0
+    p.opacity = p === planet ? 1 : 1 - close * (1 - .42 * behindPlanet)
     for (const scar of p.scars) {
       const t = scar.call
       const clock = p === focusP ? replay?.time : undefined
@@ -636,11 +647,10 @@ function frame(now) {
       if (clock != null) t.fracture = target
       else t.fracture = lerp(t.fracture ?? (p === focusP ? 0 : 1), target, ease)
     }
-    p.scr = p.grow > .02 ? project(p.pos) : null
-    p.px = p.scr ? Math.max(3.5, p.rad * swell(p.grow) * cssPx / p.scr[2]) : 0
+    p.px = p.scr ? Math.max(3.5, planetRadius(p) * cssPx / p.scr[2]) : 0
     p.complete = !!p.reply && !live
     // a world whose prompt is being worked on glows, and the glow breathes
-    if (live && p !== planet) put(p.pos, STATUS.running, .55 * p.opacity * Math.min(1, p.grow * 2), p.rad * swell(p.grow) * (6.5 + Math.sin(time * 4) * .9), 0, 3)
+    if (live && p !== planet) put(p.pos, STATUS.running, .55 * p.opacity * Math.min(1, p.grow * 2), planetRadius(p) * (6.5 + Math.sin(time * 4) * .9), 0, 3)
   }
   // is this point hidden by the planet you are in orbit round?
   const behind = p => {
@@ -664,7 +674,7 @@ function frame(now) {
     t.emphasis = lerp(t.emphasis ?? 1, active ? 1.45 : branch ? .32 : 1, ease)
     const gain = t.gain = reveal * growth * t.emphasis * (st === 'stopped' ? .36 : 1)
     t.scr = gain > .001 && !behind(t.pos) ? project(t.pos) : null
-    t.px = t.scr ? Math.max(4, .013 * cssPx / t.scr[2]) : 0
+    t.px = t.scr ? Math.max(4, .013 * scale * cssPx / t.scr[2]) : 0
     if (t.city && (gain > .001 || t.formation)) {
       const formation = !replay && t.formation
       // Ordinary streets settle within the replay tail. The capital has its own clock.
@@ -707,7 +717,7 @@ function frame(now) {
   }
 
   scene.render({
-    time, dt, eye, dist: cam.dist, pxScale, level, deep, clusters, focusC, focusP: planet, prompts, chain: calls, cities, scale, hover, status: STATUS, nSprite: o / 10,
+    time, dt, eye, dist: distance, pxScale, level, deep, clusters, focusC, focusP: planet, prompts, chain: calls, cities, scale, hover, status: STATUS, nSprite: o / 10,
     sun: level >= 2 && focusS ? { pos: focusS.pos, color: starColor(focusS), amt: sunAmt, live: focusS.session.status === 'running' } : null,
   })
 

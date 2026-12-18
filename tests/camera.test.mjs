@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { entrySlope, flightFrame, flightProgress, nearestAngle, wheelGuard, wheelTail, zoomPace, zoomWeight } from '../companion/space/camera.js'
-import { orbitSweep } from '../companion/space/world.js'
+import { orbitSweep, orbitUnit, planetRadius, PLANET_R } from '../companion/space/world.js'
 
 const levels = [
   { dist: 520, yaw: .6, pitch: .54 },
@@ -120,4 +120,33 @@ test('wheel zoom carries its speed through system entry and settles without over
     }
     close(prev, from.end.dist)
   }
+})
+
+test('the camera travels to the orbital radius and preserves close-up framing at every size', () => {
+  for (const rad of [.04, .067, .085]) {
+    const world = { rad, grow: 1 }
+    const system = levels[2], surface = { ...levels[3], unit: orbitUnit(world) }
+    let last = Infinity
+    for (let i = 0; i <= 100; i++) {
+      const pose = flightFrame(system, surface, i / 100)
+      const back = flightFrame(surface, system, 1 - i / 100)
+      const distance = pose.dist * pose.unit
+      assert.ok(distance < last)
+      close(distance, back.dist * back.unit)
+      close(pose.pan, 1 - back.pan)
+      close((1 - pose.pan) / distance, (1 - pose.glide) / system.dist)
+      last = distance
+    }
+    close(planetRadius(world) / last, PLANET_R / surface.dist)
+    close(planetRadius({ ...world, grow: 0 }), 0)
+    close(orbitUnit({ ...world, grow: 0 }), surface.unit)
+  }
+})
+
+test('turning back mid-dive keeps the current physical distance', () => {
+  const system = levels[2], surface = { ...levels[3], unit: .09 }
+  const mid = flightFrame(system, surface, .63)
+  const returning = flightFrame(mid, system, 0)
+  close(mid.dist * mid.unit, returning.dist * returning.unit)
+  close(returning.pan, 0)
 })

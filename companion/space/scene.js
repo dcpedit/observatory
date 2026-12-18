@@ -10,7 +10,7 @@
 //   streets    branching roads and windows on the globe
 //   trails     one luminous path per connection, rising into aurorae for agent branches
 import { armAngle, galaxyFor } from './galaxy.js'
-import { sunlight, worldFor, PLANET_R } from './world.js'
+import { planetRadius, sunlight, worldFor } from './world.js'
 import * as THREE from 'three'
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js'
@@ -495,20 +495,20 @@ function makeSun() {
 const light = new THREE.Vector3(1, 0, 0) // from the world you are over, toward its sun
 function stepSun(s) {
   const on = !!(s.sun && s.sun.amt > .01) // a real false: three.js hides only what is exactly false, and draws a null
-  sun.visible = corona.visible = on && s.deep < .98
+  sun.visible = corona.visible = on
   glare.visible = on && s.deep > .02
   if (!on) return
-  const c = lin(s.sun.color), p = s.sun.pos, shrink = 1 - s.deep, beat = s.sun.live ? Math.sin(s.time * 2.4) * .05 : 0
-  sun.position.set(p[0], p[1], p[2]); sun.scale.setScalar(Math.max(1e-4, SUN_R * s.sun.amt * shrink))
+  const c = lin(s.sun.color), p = s.sun.pos, beat = s.sun.live ? Math.sin(s.time * 2.4) * .05 : 0
+  sun.position.set(p[0], p[1], p[2]); sun.scale.setScalar(Math.max(1e-4, SUN_R * s.sun.amt))
   sun.material.uniforms.uColor.value.set(c[0], c[1], c[2]); sun.material.uniforms.uGain.value = 1.2 + beat * 3
   corona.position.copy(sun.position)
   const cu = corona.material.uniforms
-  cu.uColor.value.set(c[0], c[1], c[2]); cu.uGain.value = .55 * s.sun.amt * shrink; cu.uSize.value = SUN_R * (5.5 + beat * 8) * s.sun.amt * Math.max(.05, shrink)
+  cu.uColor.value.set(c[0], c[1], c[2]); cu.uGain.value = .55 * s.sun.amt; cu.uSize.value = SUN_R * (5.5 + beat * 8) * s.sun.amt
   if (s.focusP) {
-    // over a world, its sun is a glare on the horizon
-    const f = s.focusP.pos, gu = glare.material.uniforms
-    glare.position.set(f[0] + light.x * 40, f[1] + light.y * 40, f[2] + light.z * 40)
-    gu.uColor.value.set(c[0], c[1], c[2]); gu.uGain.value = 2.2 * s.deep; gu.uSize.value = 26
+    // The glare belongs to the same physical star at every altitude.
+    const gu = glare.material.uniforms
+    glare.position.copy(sun.position)
+    gu.uColor.value.set(c[0], c[1], c[2]); gu.uGain.value = .65 * s.deep; gu.uSize.value = SUN_R * 7
   }
 }
 
@@ -664,7 +664,8 @@ void main() {
   vec3 col = alb * (day * 1.3 + .1);
   if (uDeep > .001) {
     relief += .072 * fbm(p * 24.);
-    vec3 dx = dFdx(vW), dy = dFdy(vW);
+    // Terrain slope is local to the globe, independent of orbital radius.
+    vec3 dx = .5 * dFdx(N), dy = .5 * dFdy(N);
     vec3 slope = dFdx(relief) * cross(dy, N) + dFdy(relief) * cross(N, dx);
     vec3 rock = normalize(N - .009 * slope / max(1e-9, abs(dot(dx, cross(dy, N)))));
     float diffuse = mix(max(0.,dot(rock,uL)), max(0.,ndl), water);
@@ -815,10 +816,6 @@ function dropPlanet(id, o) {
   o.scars?.geometry.dispose()
   planets.delete(id)
 }
-export function planetRadius(p, depth) {
-  const birth = swell(p.grow) * Math.min(1, p.grow * 2)
-  return lerp((p.rad ?? planetOf(p).radius) * birth, PLANET_R, depth)
-}
 function stepPlanets(s) {
   atmosphere.visible = !!s.focusP
   const seen = new Set(), star = s.sun ? s.sun.pos : null
@@ -826,10 +823,10 @@ function stepPlanets(s) {
     const world = p.world
     seen.add(world.key)
     const o = planets.get(world.key) || makePlanet(world), k = planetOf(p), u = o.mesh.material.uniforms
-    // the world you have gone down to swells until it fills the view in the foreground
+    // Detail varies with altitude. Physical size is shared by both views.
     const mine = p === s.focusP
     o.deep = mine ? s.deep : Math.min(o.deep, s.deep)
-    const g = swell(p.grow) * Math.min(1, p.grow * 2), R = planetRadius(p, o.deep), dim = mine ? lerp(p.alpha, 1, o.deep) : p.alpha
+    const g = swell(p.grow) * Math.min(1, p.grow * 2), R = planetRadius(p), dim = mine ? lerp(p.alpha, 1, o.deep) : p.alpha
     // Fade coverage rather than darkening an opaque silhouette. The focused
     // world keeps writing depth so its far-side trails stay occluded.
     const opacity = u.uOpacity.value = p.opacity
@@ -839,7 +836,7 @@ function stepPlanets(s) {
     }
     o.mesh.visible = g > .01 && dim > .02 && opacity > .001
     o.mesh.position.set(p.pos[0], p.pos[1], p.pos[2]); o.mesh.scale.setScalar(Math.max(1e-5, R))
-    // The terrain, rings, moons, atmosphere and distant glare share one sun.
+    // The terrain, rings, moons, atmosphere and glare share one sun.
     u.uL.value.fromArray(sunlight(p))
     if (mine) {
       light.copy(u.uL.value)
@@ -850,7 +847,7 @@ function stepPlanets(s) {
     }
     // a little dimmed once you are down at it, so what is built on it stands out
     u.uSettlement.value = mine && s.cities.length ? o.deep : 0
-    u.uComplete.value = p.complete ? (1 - o.deep) ** 2 : 0
+    u.uComplete.value = p.complete ? (1 - s.deep) ** 2 : 0
     u.uDim.value = dim * lerp(1, world.type === 3 ? .62 : .85, o.deep); u.uDeep.value = o.deep
     // Terrain, rings and scars share local coordinates with the route.
     if (mine) o.yaw = p.yaw || 0
@@ -867,8 +864,7 @@ function stepPlanets(s) {
       m.visible = o.mesh.visible && i < k.moons
       if (!m.visible) return
       const a = s.time * (.09 + i * .03) + world.ringPhase + i * 2.1
-      // Widen the orbits beyond the surface camera's orbit as the globe grows.
-      const d = R * (lerp(2.7, 6, o.deep) + i * .75)
+      const d = R * (2.7 + i * .75)
       m.position.set(p.pos[0] + Math.cos(a) * d, p.pos[1] + Math.sin(a * .7 + i) * d * .12, p.pos[2] + Math.sin(a) * d)
       m.scale.setScalar(R * (.2 - i * .025))
     })

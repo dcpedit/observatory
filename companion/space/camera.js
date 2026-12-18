@@ -7,9 +7,14 @@ export function flightFrame(from, to, progress) {
   const t = Math.max(0, Math.min(1, progress))
   const glide = t * t * (3 - 2 * t) + (from.slope ?? 0) * t * (1 - t) ** 2
   const dist = from.dist * (to.dist / from.dist) ** glide
-  const pan = from.dist > to.dist ? 1 - (1 - glide) * dist / from.dist : glide * dist / to.dist
+  // Surface controls use a reference globe. Convert to orbital distances
+  // before calculating the pan, including when reversing a partial dive.
+  const unit = (from.unit ?? 1) * ((to.unit ?? 1) / (from.unit ?? 1)) ** glide
+  const start = from.dist * (from.unit ?? 1), end = to.dist * (to.unit ?? 1)
+  const distance = dist * unit
+  const pan = start > end ? 1 - (1 - glide) * distance / start : glide * distance / end
   return {
-    glide, dist, pan,
+    glide, dist, unit, pan,
     yaw: lerp(from.yaw, to.yaw, glide),
     pitch: lerp(from.pitch, to.pitch, glide),
   }
@@ -65,7 +70,7 @@ export function wheelTail(guard, delta, now, flying) {
 // Match the logarithmic zoom speed already visible at the layer boundary.
 // Limit the tangent so the cubic eases to rest without overshooting.
 export function entrySlope(distance, previousGoal, flight) {
-  const range = Math.log(flight.end.dist / distance)
+  const range = Math.log(flight.end.dist * (flight.end.unit ?? 1) / (distance * (flight.unit ?? 1)))
   if (Math.abs(range) < 1e-8) return 0
   return Math.max(0, Math.min(1.5, 2.6 * flight.duration / 1000 * Math.log(previousGoal / distance) / range))
 }

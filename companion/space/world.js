@@ -1,4 +1,4 @@
-import { hash, rng, lerp, norm, sub, cross, dot, len } from './util.js'
+import { hash, rng, lerp, norm, sub, cross, dot, len, planetOf, swell } from './util.js'
 
 // A prompt's spring displacement is its position relative to its star.
 // At birth it can still be at the origin, so use its intended orbit then.
@@ -66,6 +66,12 @@ export function fractureStrength(call, replayTime) {
 }
 
 export const PLANET_R = .5, S_STEP = .12, GROUND = PLANET_R * 1.006
+
+// The globe, its rings and its cities use the same physical radius at all
+// altitudes. Frame a newborn at its mature size while it grows into view.
+export const orbitUnit = p => (p.rad ?? planetOf(p).radius) / PLANET_R
+export const planetRadius = p => PLANET_R * orbitUnit(p) * swell(p.grow) * Math.min(1, p.grow * 2)
+
 const LAT0 = .4, LAP_DROP = .24, LAT_MIN = -1.15 // the route starts in the north and drops a band lower with every lap
 const onSphere = (r, th, lat) => [r * Math.cos(lat) * Math.cos(th), r * Math.sin(lat), r * Math.cos(lat) * Math.sin(th)]
 // the stops along the route, first to last: [place, the way the route runs there, how far round the globe]
