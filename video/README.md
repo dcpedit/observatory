@@ -1,15 +1,27 @@
 # Observatory feature reel
 
-Run `node video/showcase.mjs --ui` for the 72-second full-interface edit at
-`video/out/observatory-features.mp4` (1080p60, stereo). Use `--ui --proof` for three
-sample frames per clip. The demo server runs on port 47620. Requirements are listed below.
+Run `node video/showcase.mjs --ui` to render the 44-second full-interface edit to
+`video/out/observatory-features.mp4` (1080p60, stereo). Use `--ui --proof` to sample
+three frames per cue. The demo server runs on port 47620. Requirements are listed below.
 
-Edit [features.mjs](features.mjs) to change the sequence. A destination starts a new
-shot, and `null` keeps the current camera and selection so navigation can span clips.
-[interface.js](lib/interface.js) uses the app's navigation and selection functions,
-the active strip and the replay slider. It highlights Open in Claude without launching it.
-The recording tab reserves space for captions and playback controls. The app itself
-is unchanged. [score.mjs](lib/score.mjs) adds cues for selections, flights and scrubbing.
+Edit [features.mjs](features.mjs) to change the sequence. Each entry specifies beats,
+destination, camera rotation in radians, optional action and optional initial pitch and
+distance. A destination starts a new shot. Use `[]` for the overview or `null` to keep
+moving in the same shot. The renderer fades to black over the last 150 ms before a cut.
+Incoming shots start at normal brightness.
+
+At 0:20 the camera moves close to the active dark-theme prompt. The recording tab
+buffers three main-thread demo calls, then starts them at 0:21.8, 0:23.6 and 0:25.4.
+Each runs for 1.5 seconds with 0.3 seconds between calls. Both the full render
+and proof stills wait for the demo server to supply the events.
+
+At 0:31 the replay shot begins. The app plays at 4× for part of the timeline.
+At 0:34 the slider travels back to 15% and forward once to 67%.
+
+[interface.js](lib/interface.js) holds the UI at a fixed scale and marks selections
+with a ripple. The recording tab hides the added pointer and caption strip and reserves
+room for playback controls. [score.mjs](lib/score.mjs) follows the beat lengths and
+action timing. The application itself is unchanged.
 
 # Observatory showcase
 

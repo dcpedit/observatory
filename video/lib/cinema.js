@@ -35,7 +35,7 @@
     step = 40
     tick()
     // Face the network midway through the flyby.
-    __map.state().cam.tYaw = (a[0] + b[0]) / 2
+    __map.state().cam.yaw = __map.state().cam.tYaw = (a[0] + b[0]) / 2
     await __tour.goto({ project, session, prompt })
     for (let n = 0; session && !__map.state().prompts.length; n++) {
       if (n > 150) throw Error('Missing orbits for ' + session)

@@ -420,7 +420,7 @@ stage.addEventListener('dblclick', e => { const hit = pick(e.offsetX, e.offsetY)
 // Zooming is how you change layer: far enough in and the next one opens, far enough out and it closes.
 // The camera leans toward the current zoom destination before it opens.
 // Filter the momentum of a layer change without blocking sustained scrolling.
-// What a click has marked is what zooming in heads for; with nothing marked, it is what the pointer is nearest.
+// What a click has marked is what zooming in heads for; with nothing marked, it is the most recent thing there.
 let momentum = null
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform)
 stage.addEventListener('wheel', e => {
@@ -440,17 +440,17 @@ stage.addEventListener('wheel', e => {
   const floor = level === 3 ? PLANET_R * 1.9 : level === 2 ? 1.7 : level === 1 ? projectDist(focusC) * .35 : 30
   const roof = level === 0 ? overviewDist * 1.6 : level === 1 ? focusC.radius * 4.6 + 90 : level === 2 ? 20 : ORBIT_DIST * 2
   cam.tDist = Math.max(floor, Math.min(roof, cam.tDist * Math.exp(dy * .0015)))
-  // where the pointer is plays no part: the view goes in on what is marked, or else on the middle of the
-  // screen, and what opens is whatever lies nearest the middle
-  const at = [W / 2, H / 2], base = anchor()
+  // where the pointer is plays no part: the view goes in on what is marked, or else on the most recent
+  // thing on this layer (the project last used, the session last run, the newest prompt)
+  const base = anchor()
   const weight = zoomWeight(previousGoal, cam.tDist)
   const lean = to => { for (let i = 0; i < 3; i++) cam.off[i] = lerp(cam.off[i], to[i] - base[i], weight) }
   if (!inward) lean(base)
   if (level === 0) {
-    const c = aim('cluster') || nearest(clusters.filter(c => c.scr), at)
+    const c = aim('cluster') || newest(clusters, c => c.project.lastAt)
     if (inward && c) { lean(c.center); if (cam.tDist < c.radius * 4 + 40) go(1, c) }
   } else if (level === 1) {
-    const n = aim('session') || nearest(focusC.nodes.filter(n => n.scr), at)
+    const n = aim('session') || newest(focusC.nodes, n => n.session.ranAt)
     if (inward && n) { lean(n.pos); if (cam.tDist < projectDist(focusC) * .45) go(2, n) }
     else if (!inward && cam.tDist > focusC.radius * 4.6 + 60) go(0)
   } else if (level === 2) {
@@ -472,7 +472,7 @@ addEventListener('keydown', e => {
   else if (e.key === 'Enter') { const n = focus && focus.type === 'session' ? focus : focusS; if (n) openSession(n) }
 })
 const aim = type => (focus && focus.type === type ? focus : null)
-const nearest = (list, at) => { let best = null, bd = 1e9; for (const o of list) { const d = Math.hypot(o.scr[0] - at[0], o.scr[1] - at[1]); if (d < bd) { bd = d; best = o } } return best }
+const newest = (list, when) => { let best = null, bt = -Infinity; for (const o of list) { const t = when(o) || 0; if (t > bt) { bt = t; best = o } } return best }
 
 // Clicking always uses the current hit. Hover waits for intent, including over log rows.
 let logHover = null, pendingHover = null, hoverSince = 0, hoverAt = null

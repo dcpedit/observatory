@@ -77,7 +77,7 @@ try {
       mobile: false,
     })
   const source = ['overlay', 'cinema', ...(ui ? ['interface'] : [])]
-    .map((n) => readFileSync(here + 'lib/' + n + '.js', 'utf8').replaceAll('__BAND__', ui ? '48' : '0'))
+    .map((n) => readFileSync(here + 'lib/' + n + '.js', 'utf8').replaceAll('__BAND__', '0'))
     .join('\n;\n')
 
   await client.send('Page.addScriptToEvaluateOnNewDocument', { source })
@@ -116,7 +116,8 @@ try {
   }
   const done = encoder && once(encoder, 'exit')
   for (const [i, shot] of shots.entries()) {
-    console.log(i, await js((ui ? 'setupUI(' : 'prepare(') + JSON.stringify(shot) + ',' + fps + ')'))
+    const args = ui ? [shot, fps, bpm, !!shots[i + 1]?.[1]] : [shot, fps]
+    console.log(i, await js(`${ui ? 'setupUI' : 'prepare'}(...${JSON.stringify(args)})`))
     const count = ((shot[0] * 60) / bpm) * fps
     for (let f = 0; f < count; f += preview ? count / 3 : 1) {
       if (ui) await js(`frameUI(${f / count})`)
@@ -132,6 +133,7 @@ try {
         )
       else if (!encoder.stdin.write(jpg)) await once(encoder.stdin, 'drain')
     }
+    if (ui && preview) await js(`frameUI(${(count - 1) / count})`)
   }
   if (encoder) {
     encoder.stdin.end()
@@ -142,7 +144,7 @@ try {
       score(
         shots.map((s) => s[0]),
         bpm,
-        ui ? features.map((s) => s[5]) : [],
+        ui ? features.map((s) => s[3]) : [],
       ),
     )
     execFileSync('ffmpeg', [

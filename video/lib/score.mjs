@@ -41,19 +41,27 @@ export function score(lengths, bpm, actions = []) {
     [24, 55, 60, 64, 67],
     [26, 53, 57, 62, 64],
   ]
+  // Let the arrangement follow the route when a flight is lengthened.
+  const quiet = new Set()
+  let position = 0
+  for (const [i, length] of lengths.entries()) {
+    if (['play', 'error', 'waiting', 'scrub'].includes(actions[i])) {
+      for (let b = position; b < position + length; b++) quiet.add(b)
+    }
+    position += length
+  }
   for (let bar = 0; bar < beats / 4; bar++) {
     const b = bar * 4
     const [bass, ...notes] = chords[Math.floor(bar / 2) % chords.length]
     notes.forEach((n, k) => tone(b, n, 3.1, 0.052, (k - 1.5) * 0.42, true))
     tone(b, bass, 2.8, 0.29)
     if (b >= beats - 8) continue
-    // Pull the rhythm away for the broken tests and the start of replay.
-    if (reel && ((b >= 64 && b < 72) || (b >= 104 && b < 112))) {
+    if (quiet.has(b)) {
       for (const j of [0, 1.5, 3]) tone(b + j, notes[2] + 12, 1.5, 0.11, 0.45 - j * 0.3)
       continue
     }
     if (reel && b >= 72) {
-      const path = b < 112 ? [2, 0, 1] : [1, 2, 3]
+      const path = Math.floor(b / 16) % 2 ? [2, 0, 1] : [1, 2, 3]
       for (const [k, index] of path.entries()) {
         tone(b + k * 1.5, notes[index] + 12, 1.1, 0.067, 0.4 - k * 0.4, true)
       }
@@ -86,23 +94,18 @@ export function score(lengths, bpm, actions = []) {
   let cut = 0
   for (const [i, len] of lengths.entries()) {
     const action = actions[i]
-    // The cursor arrives two beats into each clip. Echo the clicks, then
-    // sweep down through the scale on flights and back up on the rewind.
+    const click = cut + len / 4
+    // Echo selections, then sweep down through the scale on flights.
     const [, ...harmony] = chords[Math.floor(cut / 8) % chords.length]
-    if (
-      ['project', 'session', 'prompt', 'dive', 'inspect', 'error', 'waiting', 'play', 'scrub'].includes(action)
-    ) {
-      tone(cut + 2, harmony[2] + 24, 0.19, 0.09, -0.15)
-      tone(cut + 2.125, harmony[3] + 24, 0.27, 0.065, 0.15)
+    if (['project', 'session', 'dive', 'inspect', 'error', 'waiting', 'play'].includes(action)) {
+      tone(click, harmony[2] + 24, 0.19, 0.09, -0.15)
+      tone(click + 0.125, harmony[3] + 24, 0.27, 0.065, 0.15)
     }
-    if (['project', 'session', 'dive', 'waiting', 'scrub'].includes(action)) {
+    if (['project', 'session', 'dive', 'waiting'].includes(action)) {
       for (let k = 0; k < 4; k++) {
-        const note = harmony[action === 'scrub' ? k : 3 - k]
-        tone(cut + 2.25 + k * 0.25, note + 12, 0.72, 0.085, k * 0.32 - 0.48)
+        const note = harmony[3 - k]
+        tone(click + 0.25 + k * 0.25, note + 12, 0.72, 0.085, k * 0.32 - 0.48)
       }
-    }
-    if (action === 'finish') {
-      for (let k = 0; k < 4; k++) tone(cut + 4 + k * 0.25, harmony[k] + 12, 2.1, 0.115, k * 0.4 - 0.6)
     }
     const n = reel ? harmony[i % 4] + 24 : [74, 81, 84, 86, 81, 79, 76, 81, 86, 77, 81, 84, 86, 88, 91, 86][i % 16]
     tone(cut, n, 2.3, 0.115)

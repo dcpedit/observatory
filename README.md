@@ -66,7 +66,7 @@ A strip under the header lists every session that is running or waiting on you, 
 | Click it | Mark it: a gunsight ring locks on, and its name stays up. Click empty space or press Esc to let go |
 | Double-click it | Go into it |
 | Click a session in the **ACTIVE** strip | Fly to its newest prompt, from anywhere |
-| Scroll in | Go into what you have marked, or else what is nearest the middle of the view. Where the pointer is makes no difference. One scroll gesture opens one layer |
+| Scroll in | Go into what you have marked, or else the most recent thing on this layer: the project last used, the session last run, the newest prompt. Where the pointer is makes no difference. One scroll gesture opens one layer |
 | Scroll out, press Esc, or click the breadcrumb | Go back up |
 | Drag | Turn the view. On layer 4 this turns the planet, bringing the far side into sight |
 | Replay (layer 4) | Watch recorded activity in order. Pause, drag the timeline, change speed from 0.5× to 4×, or choose Exit to restore the full prompt |
