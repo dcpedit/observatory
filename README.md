@@ -9,6 +9,14 @@ A Claude Code mod with two parts:
 
 Built for the Claude desktop app on macOS. The pane also draws in the terminal; the map needs a desktop.
 
+<!--
+  SHOWCASE VIDEO goes here.
+  Edit this file on github.com, drag the .mp4 onto this spot, and GitHub uploads it and
+  inserts a line like https://github.com/user-attachments/assets/<id>
+  Keep that URL alone on its own line with a blank line above and below: GitHub then
+  draws it as a video player. Delete this comment once the URL is in.
+-->
+
 ![The universe: every project as a galaxy](assets/screenshots/1-universe.jpg)
 
 | | |
