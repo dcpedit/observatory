@@ -99,3 +99,26 @@ test('the row above the prompt holds the pane toggle', async ($, on) => {
     await ui.unmount()
   }
 })
+
+test('/observatory demo shows made-up projects and writes nothing', async ($, on) => {
+  on('clock.now', () => ({ value: 1_800_000_000_000 }))
+  const stored: string[] = []
+  on('store.set', (_, e) => {
+    stored.push(e.key)
+    return { value: undefined }
+  })
+  on('process.run', () => ({ deny: 'not in a test' }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('ui.panes', () => ({ value: [] }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  await $.command.run({ command: 'observatory', args: 'demo', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'p-/Users/demo/Developer/atlas-api' })
+  expect(await ui.find({ key: 'n-/Users/demo/Developer/atlas-api' })).toBeDefined()
+  // a demo session opens nothing and is not written to the store
+  await ui.press({ key: 'f-local_demo-ledger-0' })
+  await ui.press({ key: 'x-local_demo-ledger-0' })
+  expect(await ui.find({ key: 'f-local_demo-ledger-0' })).toBeUndefined()
+  expect(stored.filter(k => k === 'seen' || k === 'opened')).toEqual([])
+  await ui.unmount()
+})

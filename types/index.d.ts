@@ -41,6 +41,8 @@ declare module 'claude-code' {
       /** when each session was last opened from the pane, by app id */
       opened: Shaped<Record<string, number>>
       ui: Shaped<PaneUi>
+      /** `/observatory demo`: made-up projects in place of real ones */
+      demo: Shaped<boolean>
     }
   }
 }

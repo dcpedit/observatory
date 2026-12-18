@@ -22,6 +22,7 @@ import {
 } from './data'
 import type { Kind, Live, Record_ } from './data'
 import { openMap, pushEvent, pushState } from './companion'
+import { demoProjects, demoReadIds, isDemoId } from './demo'
 import { drawGlance, drawRich } from './rich'
 import { logoTile } from './logo'
 import type { Actions, View } from './rich'
@@ -40,6 +41,8 @@ const SESSIONS_SHOWN = 6
 const projects = atom({ plugin: 'observatory', key: 'projects' } as const, [] as Project[], { shape: 'projects-1' })
 const seen = atom({ plugin: 'observatory', key: 'seen' } as const, {} as Record<string, number>, { shape: 'seen-1' })
 const opened = atom({ plugin: 'observatory', key: 'opened' } as const, {} as Record<string, number>, { shape: 'opened-1' })
+// `/observatory demo`: made-up projects in this session's pane, for screenshots
+const demo = atom({ plugin: 'observatory', key: 'demo' } as const, false as boolean, { shape: 'demo-1' })
 const ui = atom({ plugin: 'observatory', key: 'ui' } as const, { query: '', expanded: [], showAll: [], form: null } as PaneUi, {
   shape: 'ui-1',
 })
@@ -63,6 +66,16 @@ let drawnLook = ''
 let currentId: string | undefined
 
 const appRoot = () => `${home}/Library/Application Support/Claude`
+
+// Demo sessions all count as recent, whatever this person cleared before.
+const sinceOf = async ($: EngineInterface) => ((await read($, demo)) ? 0 : since)
+
+// In demo nothing opens, is created or is written: it says so instead.
+async function inDemo($: EngineInterface, what: string): Promise<boolean> {
+  if (!(await read($, demo))) return false
+  $.ui.toast(`Demo mode: ${what}. /observatory demo turns it off.`)
+  return true
+}
 
 async function asStringList(v: unknown): Promise<string[]> {
   return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []
@@ -139,6 +152,17 @@ async function refresh($: EngineInterface) {
   scanning = true
   try {
     const now = await $.clock.now()
+    if (await read($, demo)) {
+      // no scan, nothing pushed to the map, the real store left alone
+      currentId = undefined
+      const built = demoProjects(now)
+      const look = lookOf(built)
+      if (look !== drawnLook) await update($, projects, () => built)
+      else if (now - drawnAt >= AGO_REDRAW_MS) $.ui.invalidate('ui.render')
+      if (look !== drawnLook || now - drawnAt >= AGO_REDRAW_MS) drawnAt = now
+      drawnLook = look
+      return
+    }
     const records = await scanRecords($)
     const live = await liveStatus($, records, now)
     const pinned = await asStringList(await $.store.get(K_PINNED).catch(() => undefined))
@@ -185,7 +209,7 @@ async function markSeen($: EngineInterface, list: Session[]) {
   const now = await $.clock.now()
   for (const [id, at] of Object.entries(next)) if (now - at > FINISHED_WINDOW_MS * 2) delete next[id]
   await update($, seen, () => next)
-  await $.store.set(K_SEEN, next)
+  if (!(await read($, demo))) await $.store.set(K_SEEN, next)
 }
 
 // Opening a session from the pane reads it, until it runs again.
@@ -194,21 +218,27 @@ async function markRead($: EngineInterface, s: Session) {
   const next = { ...(await read($, opened)), [s.appId]: now }
   for (const [id, at] of Object.entries(next)) if (now - at > FINISHED_WINDOW_MS * 2) delete next[id]
   await update($, opened, () => next)
-  await $.store.set(K_OPENED, next)
+  if (!(await read($, demo))) await $.store.set(K_OPENED, next)
 }
 
 async function continueSession($: EngineInterface, s: Session) {
+  if (isDemoId(s.appId)) {
+    await markRead($, s)
+    return void (await inDemo($, 'demo sessions open nothing'))
+  }
   if (!isAppSessionId(s.appId)) return
   await markRead($, s)
   await openUrl($, `claude://code/continue?session=${s.appId}`, 'Could not open that session')
 }
 
 async function newSession($: EngineInterface, folder: string) {
+  if (await inDemo($, 'no session was started')) return
   await openUrl($, `claude://code/new?folder=${encodeURIComponent(folder)}`, 'Could not start a session there')
 }
 
 // The macOS folder picker. undefined when cancelled.
 async function chooseFolder($: EngineInterface, prompt: string, start: string): Promise<string | undefined> {
+  if (await inDemo($, 'the folder picker is off')) return undefined
   const clean = (s: string) => s.replace(/["\\]/g, '')
   const from = start && (await $.fs.exists(start)) ? ` default location (POSIX file "${clean(start)}")` : ''
   const script = `POSIX path of (choose folder with prompt "${clean(prompt)}"${from})`
@@ -245,6 +275,7 @@ async function defaultParent($: EngineInterface): Promise<string> {
 async function createFolder($: EngineInterface, start: boolean) {
   const form = (await read($, ui)).form
   if (!form) return
+  if (await inDemo($, 'no folder was created')) return
   const bad = validFolderName(form.name)
   if (bad) return void $.ui.toast(bad)
   const folder = `${form.parent.replace(/\/+$/, '')}/${form.name.trim()}`
@@ -261,6 +292,7 @@ async function createFolder($: EngineInterface, start: boolean) {
 }
 
 async function showMap($: EngineInterface, list: Project[]) {
+  if (await inDemo($, 'for a demo map run node companion/server.mjs --demo --open')) return
   const said = await openMap($, home, list).catch(() => 'Could not open the map')
   if (!said.startsWith('Observatory map opened')) $.ui.toast(said)
 }
@@ -300,7 +332,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     home = (await $.env.get('HOME')) ?? ''
     await migrateStore($).catch(() => {})
-    await $.command.register({ name: 'observatory', description: 'Show or hide the Observatory pane' })
+    await $.command.register({ name: 'observatory', description: 'Show or hide the Observatory pane; /observatory demo shows made-up projects' })
     await $.command.register({ name: 'map', description: 'Open the Observatory map: a live 3D window of every project and session' })
     // "Recent" starts out showing the last 24h, not everything ever
     const s = await $.store.get(K_SINCE).catch(() => undefined)
@@ -321,7 +353,21 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('command.run', { command: 'observatory' }, async $ => ({ text: await togglePane($) }))
+  on('command.run', { command: 'observatory' }, async ($, e) => {
+    if (e.args.trim() !== 'demo') return { text: await togglePane($) }
+    const isOn = !(await read($, demo))
+    await update($, demo, () => isOn)
+    drawnLook = '' // the next refresh redraws whichever list is now shown
+    if (isOn) {
+      // the seed's read sessions: in this session's state only, never the store
+      const now = await $.clock.now()
+      await update($, opened, o => ({ ...o, ...Object.fromEntries(demoReadIds(now).map(id => [id, now])) }))
+    }
+    await update($, ui, x => ({ ...x, query: '', expanded: [], showAll: [], form: null }))
+    await refresh($)
+    if (!(await $.ui.panes()).some(p => p.id === PANE && p.isPlaced)) await $.ui.open({ id: PANE, title: TITLE, focus: true })
+    return { text: isOn ? 'Observatory demo on: made-up projects only. /observatory demo again to go back.' : 'Observatory demo off.' }
+  })
 
   // A standing button above the message box: the pane's toggle, with what is waiting in it.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
@@ -329,7 +375,7 @@ export const register: Register = on => {
     const all = await read($, projects)
     const now = await $.clock.now()
     const openedAt = await read($, opened)
-    const unread = finishedOf(all, await read($, seen), since, now).filter(s => isUnread(s, openedAt)).length
+    const unread = finishedOf(all, await read($, seen), await sinceOf($), now).filter(s => isUnread(s, openedAt)).length
     const running = runningOf(all).length
     const press = () => togglePane($).catch(() => $.ui.toast('Could not toggle Observatory'))
     if (e.surface === 'desktop') {
@@ -368,6 +414,7 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'map' }, async $ => {
+    if (await read($, demo)) return { text: 'Demo mode: for a demo map run node companion/server.mjs --demo --open' }
     await refresh($).catch(() => {})
     return { text: await openMap($, home, await read($, projects)) }
   })
@@ -383,7 +430,7 @@ export const register: Register = on => {
     const all = await read($, projects)
     const u = await read($, ui)
     const now = await $.clock.now()
-    const finished = finishedOf(all, await read($, seen), since, now)
+    const finished = finishedOf(all, await read($, seen), await sinceOf($), now)
     const running = runningOf(all)
     const openedAt = await read($, opened)
 

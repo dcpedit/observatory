@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { galaxyFor, sessionSites, armAngle, frameProjects, galaxyPitch, overviewYaw, overviewPitch } from '../companion/space/galaxy.js'
 import { dot, tilt, hash } from '../companion/space/util.js'
 
-test('a project retains its spiral and session positions across reloads', () => {
+test('a project retains its profile and session positions across reloads', () => {
   const seed = hash('/projects/map'), g = galaxyFor(seed)
   const ids = Array.from({ length: 60 }, (_, i) => 'session-' + i)
   assert.notDeepEqual(g, galaxyFor(hash('/projects/editor')))
@@ -12,15 +12,18 @@ test('a project retains its spiral and session positions across reloads', () => 
   assert.deepEqual(sessionSites(g, ids.slice(0, 1)), sessionSites(g, ids).slice(0, 1))
 })
 
-test('stars wind outward along the same arms as the gas, clear of the nucleus', () => {
+test('stars stay clear of the nucleus and follow arms where present', () => {
   const ids = Array.from({ length: 60 }, (_, i) => String(i))
   for (let seed = 1; seed <= 24; seed++) {
     const g = galaxyFor(seed)
     let previous = .2
     for (const [i, [x, y, z]] of sessionSites(g, ids).entries()) {
-      const r = Math.hypot(x, z), a = armAngle(g, r, i % g.arms)
+      const r = Math.hypot(x, z)
       assert.ok(r > previous && r < .8 && Math.abs(y) < .03)
-      assert.ok(Math.cos(Math.atan2(z, x) - a) >= Math.cos(.22 / (r + .18)))
+      if (g.arms) {
+        const a = armAngle(g, r, i % g.arms)
+        assert.ok(Math.cos(Math.atan2(z, x) - a) >= Math.cos(.22 / (r + .18)))
+      }
       previous = r
     }
   }
@@ -48,4 +51,44 @@ test('opening layout separates projects along the same sightline without changin
     return dot(home, [Math.cos(overviewYaw), 0, -Math.sin(overviewYaw)]) * distance / (distance - depth)
   })
   assert.ok(Math.abs(projected[0] - projected[1]) > 70)
+})
+
+test('unbarred spirals curve into the core across seeded profiles', () => {
+  const kinds = new Set()
+  for (let seed = 0; seed < 128; seed++) {
+    const g = galaxyFor(seed)
+    kinds.add(g.kind)
+    assert.equal(g.arms === 0, ['elliptical', 'ringed'].includes(g.kind))
+    if (g.kind === 'grand-design') assert.equal(g.arms, 2)
+    if (g.arms && !g.bar) assert.notEqual(armAngle(g, .05, 0), armAngle(g, .2, 0))
+  }
+  assert.equal(kinds.size, 5)
+})
+
+test('bars are rare and their two arms wind out from the tips', () => {
+  let count = 0
+  for (let i = 0; i < 10000; i++) {
+    const g = galaxyFor(hash('/projects/' + i))
+    if (!g.bar) continue
+    count++
+    assert.equal(g.arms, 2)
+    assert.equal(armAngle(g, g.bar, 0), g.phase)
+    assert.notEqual(armAngle(g, g.bar + .1, 0), g.phase)
+  }
+  assert.ok(count > 400 && count < 600)
+})
+
+test('older galaxies clear the opening group without changing its zoom', () => {
+  const group = () => Array.from({ length: 5 }, (_, i) => ({ hot: true, home: [(i - 2) * 60, 0, 0], gR: 18 }))
+  const dir = eye(overviewYaw, overviewPitch)
+  const disks = group().concat([-80, -40, 40].map(depth => ({ home: dir.map(v => v * depth), gR: 20 })))
+  const distance = frameProjects(disks, 2)
+  assert.equal(distance, frameProjects(group(), 2))
+  const projected = disks.map(({ home, gR }) => {
+    const z = dot(home, dir), scale = distance / (distance - z)
+    return { pos: home.map((v, i) => (v - dir[i] * z) * scale), radius: gR * scale }
+  })
+  for (const [i, a] of projected.entries()) for (const b of projected.slice(0, i)) {
+    assert.ok(Math.hypot(...a.pos.map((v, k) => v - b.pos[k])) > a.radius + b.radius)
+  }
 })

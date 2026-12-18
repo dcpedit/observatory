@@ -3,7 +3,7 @@
 //
 //   sky        a nebula painted once into a cube, and far stars
 //   dust       motes around the camera at every scale, so that zooming reads as travelling
-//   galaxies   one per project: a spiral of dust with a glowing core
+//   galaxies   one per project: a star field with a glowing core
 //   sprites    main.js's own points: session stars, glows, engine light
 //   sun        the session you are inside
 //   planets    one per prompt, with rings and moons
@@ -244,10 +244,13 @@ function makeDisk(profile, tint) {
     gasNoise.wrapS = gasNoise.wrapT = gasNoise.wrapR = THREE.RepeatWrapping
     gasNoise.needsUpdate = true
   }
-  const { arms, twist, phase, offset } = profile
+  const { kind, arms, twist, phase, offset } = profile
   const mesh = new THREE.Mesh(diskBox, new THREE.ShaderMaterial({
     transparent: true, premultipliedAlpha: true, depthWrite: false, side: THREE.BackSide,
     uniforms: {
+      uBar: { value: profile.bar },
+      uPatchy: { value: kind === 'flocculent' },
+      uRing: { value: kind === 'ringed' },
       uShape: { value: new THREE.Vector4(arms, twist, phase, offset) },
       uGas: { value: gasNoise }, uTint: { value: new THREE.Vector3(...tint) }, uGain: { value: 0 },
     },
@@ -260,6 +263,8 @@ function makeDisk(profile, tint) {
     fragmentShader: `
       uniform highp sampler3D uGas;
       uniform vec4 uShape;
+      uniform float uBar;
+      uniform bool uPatchy, uRing;
       uniform vec3 uTint;
       uniform float uGain;
       varying vec3 vExit, vEye;
@@ -277,18 +282,48 @@ function makeDisk(profile, tint) {
           vec3 p = vExit + ray * (ds * (float(i) + .5));
           float r = length(p.xz);
           if (r > 1.08) continue;
+          // Armless systems have smooth, older stellar populations. The
+          // lenticular disk also carries a narrow outer ring and dust lane.
+          if (uShape.x == 0.) {
+            float h = p.y * (uRing ? 38. : 27.);
+            float d = length(vec2(r, p.y * 11.2));
+            float body = exp(-4.6*d) * (1. - smoothstep(.7, 1., d));
+            light += ds * 5. * body * vec3(1., .68, .39);
+            if (uRing) {
+              float ring = (r - .64 + .025*gas((p + uShape.w)*9.)) * 14.;
+              float lane = (r - .51) * 27.;
+              float density = ds * 21. * exp(-h*h);
+              float absorb = exp(-density * 1.5 * exp(-lane*lane));
+              transmission *= absorb;
+              light = light * absorb + density * (vec3(.84,.58,.33) * .13 * exp(-3.*r) * (1. - smoothstep(.74, 1., r))
+                + mix(blue, vec3(.87,.83,1.), .58) * .14 * exp(-ring*ring) * (1. + gas((p + uShape.w)*38.)));
+            }
+            continue;
+          }
           vec3 q = p + uShape.w;
           float coarse = gas(q*5.) + .55*gas(q*13.);
           float cloud = coarse + .46*gas(q*32.) + .34*gas(q*78.) + .24*gas(q*180.);
-          float angle = atan(p.z, p.x) - uShape.z - uShape.y * log(1. + 3.*r);
-          float a = uShape.x * angle + 1.9 * coarse + .55 * cloud;
+          float bearing = atan(p.z, p.x) - uShape.z;
+          float angle = bearing - uShape.y * log(1. + 3.*max(0., r - uBar));
+          float a = uShape.x * angle + (uPatchy ? 5. : 1.35) * coarse + .55 * cloud;
           float arm = exp(2.3 * (cos(a) - 1.));
           float filament = exp(6. * (cos(a - 1.7 + 1.4*cloud) - 1.));
           float lane = exp(8. * (cos(a + .85 * sign(uShape.y)) - 1.));
           float rim = 1. - smoothstep(.55, 1.08, r + .09*coarse);
           float h = (p.y + .012 * coarse) * 42.;
           float density = exp(-h*h) * rim * ds * 22.;
-          float wisps = exp(2.6 * cloud);
+          float wisps = exp((uPatchy ? 3.8 : 2.35) * cloud);
+          if (uBar > 0.) {
+            // An elongated cloud of older stars fades into the disk on both axes.
+            float along = r * cos(bearing) / uBar;
+            float across = (r * sin(bearing) + .018 * coarse) / (.29 * uBar);
+            float glow = exp(-1.45 * along*along - across*across);
+            light += density * glow * vec3(.31,.19,.095) * (1. + .42 * cloud);
+            float blend = smoothstep(.48 * uBar, 1.18 * uBar, r);
+            arm *= blend;
+            filament *= blend;
+            lane *= blend;
+          }
           float absorb = exp(-density * (.13 + 2.6 * lane) * wisps);
           transmission *= absorb;
           light *= absorb;
@@ -301,19 +336,27 @@ function makeDisk(profile, tint) {
         gl_FragColor = vec4(light, 1. - transmission) * uGain;
       }`,
   }))
+  // Stretch the sampled volume into a spheroid without changing the
+  // thin disk geometry shared by the other profiles.
+  if (kind === 'elliptical') mesh.scale.y = 4.8
   mesh.renderOrder = -5
   return mesh
 }
 function makeGalaxy(c) {
   const profile = galaxyFor(c.seed), r = rng(c.seed ^ 0x9105), N = 4200
+  const elliptical = profile.kind === 'elliptical', ringed = profile.kind === 'ringed'
+  const patchy = profile.kind === 'flocculent'
   const tint = lin(c.tint), disk = makeDisk(profile, tint)
   const pos = new Float32Array(N * 3), col = new Float32Array(N * 3), size = new Float32Array(N)
   for (let i = 0; i < N; i++) {
-    const radius = .035 + .96 * Math.pow(r(), .76), field = r() < .23
-    const angle = field ? r() * Math.PI * 2 : armAngle(profile, radius, Math.floor(r() * profile.arms)) + gauss(r) * .14 / (.16 + radius)
-    pos.set([Math.cos(angle) * radius, gauss(r) * (field ? .045 : .017), Math.sin(angle) * radius], i * 3)
-    const knot = !field && r() < .035
-    const color = knot ? [1, .16, .34] : radius < .22 ? [1, .78, .5] : [.48, .72, 1]
+    const radius = elliptical ? Math.min(.99, Math.hypot(gauss(r), gauss(r)) * .27)
+      : ringed && r() < .55 ? .64 + gauss(r) * .052 : .035 + .96 * Math.pow(r(), .76)
+    const field = !profile.arms || r() < .23
+    const spread = patchy ? .24 : profile.kind === 'grand-design' ? .075 : .11
+    const angle = field ? r() * Math.PI * 2 : armAngle(profile, radius, Math.floor(r() * profile.arms)) + gauss(r) * spread / (.16 + radius)
+    pos.set([Math.cos(angle) * radius, gauss(r) * (elliptical ? .17 : field ? .045 : .017), Math.sin(angle) * radius], i * 3)
+    const knot = !field && radius > profile.bar && r() < (patchy ? .085 : .035)
+    const color = elliptical || radius < Math.max(.22, profile.bar) ? [1, .78, .5] : knot ? [1, .16, .34] : [.48, .72, 1]
     const intensity = (.095 + .72 * r() ** 4) * (1 - radius ** 3)
     col.set(color.map(v => v * intensity), i * 3)
     size[i] = knot ? .023 + r() * .018 : .005 + r() * .009
@@ -340,7 +383,8 @@ function makeGalaxy(c) {
   core.renderOrder = -6 // foreground dust can silhouette against the bulge
   group.add(disk, points)
   scene.add(group, core)
-  return { group, points, disk, core, h: 0, gain: 0, warm: [1, .73, .42] }
+  const coreSize = patchy ? .23 : profile.kind === 'grand-design' ? .32 : .46
+  return { group, points, disk, core, coreSize, h: 0, gain: 0, warm: [1, .73, .42] }
 }
 function stepGalaxies(s) {
   const seen = new Set(), ease = 1 - Math.exp(-s.dt * 4)
@@ -351,7 +395,8 @@ function stepGalaxies(s) {
     if (!g) galaxies.set(c.project.path, (g = makeGalaxy(c)))
     const grow = swell(c.grow) * Math.min(1, c.grow * 2), R = c.gR * grow, mine = c === s.focusC
     g.group.position.set(c.center[0], c.center[1], c.center[2]); g.group.scale.setScalar(Math.max(1e-4, R))
-    g.gain = lerp(g.gain, s.level === 0 ? 1 : mine ? (s.level === 1 ? .82 : 0) : .055, ease)
+    const brightness = c.inFrame || c.hot ? 1 : .52
+    g.gain = lerp(g.gain, s.level === 0 ? brightness : mine ? (s.level === 1 ? .82 : 0) : .055, ease)
     const distance = camera.position.distanceTo(g.group.position) / Math.max(.001, R)
     const visible = Math.min(1, c.grow * 2, Math.max(0, (distance - .65) * 1.65))
     const gain = g.gain * visible
@@ -360,7 +405,7 @@ function stepGalaxies(s) {
     const u = g.points.material.uniforms
     u.uScale.value = R
     // inside a galaxy its dust steps back so its stars can be read; deeper in, it is a backdrop
-    u.uAlpha.value = lerp(u.uAlpha.value, s.level === 0 ? 1 : mine ? (s.level === 1 ? .68 : .28) : .085, ease) * Math.min(1, c.grow * 2)
+    u.uAlpha.value = lerp(u.uAlpha.value, s.level === 0 ? brightness : mine ? (s.level === 1 ? .68 : .28) : .085, ease) * Math.min(1, c.grow * 2)
     u.uNear.value = s.level >= 2 && mine ? 14 : R * .08
     u.uCap.value = lerp(u.uCap.value, s.level >= 2 && mine ? 2.2 : 28, ease)
     // its core burns in the colour of what is going on inside it, and beats while something runs
@@ -370,7 +415,7 @@ function stepGalaxies(s) {
     const beat = c.running ? .5 + .5 * Math.sin(s.time * 2.6 + c.seed) : .6, k = g.h * (.75 + .7 * beat), cu = g.core.material.uniforms
     cu.uColor.value.set(g.warm[0] + (g.hc ? g.hc[0] * k * 2.2 : 0), g.warm[1] + (g.hc ? g.hc[1] * k * 2.2 : 0), g.warm[2] + (g.hc ? g.hc[2] * k * 2.2 : 0))
     cu.uGain.value = gain * gain * (1.05 + .25 * g.h)
-    cu.uSize.value = R * (.46 + g.h * (.17 + .07 * beat))
+    cu.uSize.value = R * (g.coreSize + g.h * (.17 + .07 * beat))
     g.core.position.copy(g.group.position)
   }
   for (const [path, g] of galaxies) if (!seen.has(path)) { scene.remove(g.group, g.core); g.disk.material.dispose(); g.points.geometry.dispose(); g.points.material.dispose(); g.core.material.dispose(); galaxies.delete(path) }

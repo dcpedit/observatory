@@ -100,7 +100,7 @@ function layout(projects) {
   })
   for (let it = 0; it < 60; it++)
     for (let i = 0; i < cs.length; i++) for (let j = i + 1; j < cs.length; j++) {
-      const d = sub(cs[j].home, cs[i].home), l = len(d) || .01, want = (cs[i].radius + cs[j].radius) * 1.15
+      const d = sub(cs[j].home, cs[i].home), l = len(d) || .01, want = (cs[i].gR + cs[j].gR) * 1.18
       if (l < want) { const k = (want - l) / l * .5; for (let a = 0; a < 3; a++) { cs[i].home[a] -= d[a] * k; cs[j].home[a] += d[a] * k } }
     }
   overviewDist = frameProjects(cs, W && H ? W / H : 1)
@@ -117,7 +117,7 @@ function build(projects) {
   for (const [i, c] of clusters.entries()) {
     c.rank = i
     // Sessions wind out from the middle of their project, newest first: anything at work, then the
-    // most recent, then older and older along the spiral, each smaller and fainter than the last.
+    // most recent, then older and older toward the outskirts, each smaller and fainter than the last.
     const order = c.sessions.slice().sort((a, b) => (b.status !== 'done') - (a.status !== 'done') || (a.status !== 'done' ? (a.appId < b.appId ? -1 : 1) : b.ranAt - a.ranAt)) // those at work keep a fixed order among themselves: two busy sessions do not trade places with every update
     // Live activity updates frequently leave the order unchanged.
     const n = order.length, prev = before.get(order[0]?.appId)?.cluster
@@ -306,7 +306,7 @@ $('stop').onclick = stopReplay
 
 // ───────────────────────── moving between layers
 const cam = { target: [0, 0, 0], yaw: overviewYaw, pitch: overviewPitch, dist: 520, off: [0, 0, 0], tYaw: overviewYaw, tPitch: overviewPitch, tDist: 520 }
-const projectDist = c => c.gR * 2.12 // close enough that the whole spiral of sessions fills the view
+const projectDist = c => c.gR * 2.12 // close enough that the whole set of sessions fills the view
 const SESSION_DIST = 3.9 // the star and its nearest half dozen orbits
 // what the camera is held to: it follows this as it moves, plus where zooming has leaned it
 const anchor = () => (level === 0 ? [0, 0, 0] : level === 1 ? focusC.center : level === 2 ? focusS.pos : focusP.pos)
@@ -795,7 +795,7 @@ function mapLabels(objects, latest = null) {
   const visible = objects.filter(o => pinned(o) || inside(o)).sort(order)
   const zones = [[], []]
   if (level < 3) for (const o of visible) {
-    if (!busy(o)) continue
+    if (!busy(o) && !(level === 0 && o.inFrame)) continue
     const [x, y] = o.scr
     const radius = level === 0 ? Math.max(23, o.scrR) + 9 : o.px + 10
     const clearance = radius + gap / 2

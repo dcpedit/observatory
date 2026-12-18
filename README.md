@@ -36,6 +36,7 @@ Opens with the session. `/observatory`, or the Observatory button above the mess
 - **02 Projects** lists projects newest first, each with a meter of its sessions. Find one by typing; matching is fuzzy on name and path.
 - Expand a project to see its sessions, open one, or start a new one.
 - Add an existing folder, or create a new folder and start a session in it, from the icons in the top bar.
+- `/observatory demo` shows made-up projects in place of yours. See [Demo mode](#demo-mode).
 - The pane always draws dark. Text fields keep the app's own text color, so they sit on a light strip to stay readable.
 
 ## Observatory map
@@ -49,7 +50,7 @@ The map is a universe. You zoom from one scale into the next, and everything you
 | Layer | What you see | What it is | Arranged as |
 | --- | --- | --- | --- |
 | 1. Universe | Galaxies | Every project | Projects in use at the centre, idle ones further out the longer they have gone unused |
-| 2. Galaxy | Stars | One project's sessions | Active sessions near the core, then newest to oldest along the arms |
+| 2. Galaxy | Stars | One project's sessions | Active sessions near the core, then newest to oldest toward the outskirts |
 | 3. Solar system | Planets round a sun | One session's prompts | The newest prompt on the innermost orbit, each older one an orbit further out |
 | 4. Planet | City lights and auroras | The agents and tool calls one prompt set off, what Claude said along the way, and its reply | A luminous path links calls in order. An agent's calls follow a ribbon of light above the surface |
 
@@ -76,7 +77,7 @@ A strip under the header lists every session that is running or waiting on you, 
 ### Reading it
 
 - **Green** is running and pulses. **Amber** is waiting on you. Nothing idle pulses.
-- **Galaxies.** Each project path seeds a distinct spiral with two to four arms. The same arms, dust lanes and star fields appear in both views and persist across restarts. In the overview, active galaxies have a green or amber core and a thin matching ring. Inside the galaxy, the session stars show activity.
+- **Galaxies.** Each project path determines a stable shape and star field across views and restarts. Look for open or tightly wound spirals, two-armed grand-design spirals, patchy (flocculent) spirals, smooth ellipticals and ringed disks. About 5% of projects have a diffuse central bar connecting two spiral arms. The opening view spaces galaxies apart on screen and dims older projects outside the main group. In the overview, active galaxies have a green or amber core and a thin matching ring. Inside the galaxy, the session stars show activity.
 - **Stars.** A session at work burns in its state's colour. The rest run from blue-white for the newest to orange for the oldest.
 - **Planets.** Each session and prompt ID pair seeds a world. Barren, terrestrial, desert, frozen, gas giant, volcanic, oceanic and exotic worlds have different terrain, palettes, atmospheres and weather. Terrain, tilt and rings stay consistent across restarts. Clouds drift and the planet grows as calls accumulate. A working planet glows green.
 - **Rings and moons.** Rings and planets cast shadows on one another. In surface view, the parts of the rings that cross your view of the terrain become more transparent. Up to four moons represent agents. Their orbits widen as you approach, so look around the planet to spot them.
@@ -128,15 +129,61 @@ Everything. The server listens on `127.0.0.1` only.
 - The map needs WebGL 2 and uses a fair amount of GPU. It draws at half rate when nothing is happening, stops while the window is hidden, and lowers its resolution on a machine that cannot keep up.
 - Planets creep along their orbits, so a label in a solar system does not stay in one spot for ever.
 
-## Trying the map without the mod
+## Demo mode
+
+Demo mode shows made-up projects, so you can try Observatory or take screenshots without your own work showing. The pane and the map use the same seed, `companion/demo-seed.mjs`, so they show the same projects.
+
+### The pane
+
+Type `/observatory demo`. Type it again to go back to your own projects.
+
+- It lasts for the session you turned it on in. Other windows keep your real projects.
+- Nothing is read from or written to your real data: no session scan, nothing pushed to your map, and clearing or opening rows is not saved.
+- Opening a session, starting one, adding or creating a folder, and the map do nothing. A short message says so.
+- Turning it on or off clears the search box and closes open projects.
+
+### The map
 
 ```bash
-node companion/server.mjs --demo --open
+node companion/server.mjs --demo --port 47616 --open
 ```
 
-This serves made-up projects with sessions that keep working, on port 47615. In the map window's console, `window.__map` exposes `go`, `jumpTo` and `state()` for moving between layers and inspecting what is drawn.
+Use a port other than 47615 so it does not clash with your real map. A demo server writes no `server.json`, so the mod never finds or pushes to it, and opening or starting a session from it does nothing. In the window's console, `window.__map` exposes `go`, `jumpTo` and `state()` for moving between layers and inspecting what is drawn.
 
 Server options: `--port <n>` (or `OBSERVATORY_PORT`), `--data <dir>` for where `server.json` goes, `--demo`, `--open`.
+
+### What the seed shows
+
+28 projects under `~/Developer`, `~/work` and `~/sandbox`, all in a made-up home folder. More than 25, so the pane shows **Show all 28 projects**. Most have only quiet history, spread from minutes to months old, so the universe has busy galaxies in the middle and idle ones further out. `new-idea` is pinned with no sessions yet.
+
+A few sessions are seeded to show particular features:
+
+| Where | Session | Pane | Map (profile) |
+| --- | --- | --- | --- |
+| atlas-api | Fix the login loop on expired tokens | Running | `live`: keeps working while you watch, with agents and nested agents |
+| atlas-api | Observatory demo tour | You are here | `tour`: every tool colour, agents, nested agents, failures and a completed reply. The best planet to replay |
+| atlas-api | Rate-limit the public endpoints | Unread | `agents`: many agents, so several moons and auroras |
+| atlas-api | Why do the auth tests fail on CI? | Read | `failing`: failed tests, type errors and edits, each a red fracture |
+| harbor-web | Choose a charting library for the dashboard | Needs you | `waiting`: web and MCP calls, ending on an open question |
+| harbor-web | Add a dark theme toggle to settings | Running | `thinking`: pauses before each first call, so golden streets grow |
+| harbor-web | Speed up the product search page | Unread | `complete` |
+| ledger | Research double-entry libraries | Unread | `web`: web searches, fetches and MCP calls |
+| field-notes | Sync notes to the phone app | Unread | `long`: 14 prompts, so many orbits, and calls grouped under "(earlier in this session)" |
+| field-notes | What does the export format look like? | Read | `quick`: prompts answered without any calls |
+
+atlas-api has 24 sessions, so expanding it shows **Show more**. Every other session is filler: a few finished prompts with everyday calls.
+
+To change what a demo shows, edit `companion/demo-seed.mjs`. Each featured session takes `title`, `status` (`running`, `waiting` or `done`), `ago` (minutes), `profile`, and optionally `current` or `read`. The profiles are `DEMO_PROFILES` in `companion/server.mjs`.
+
+For README screenshots: turn on `/observatory demo`, run the demo map, then press Cmd+Shift+4 and drag around just the pane or the map window.
+
+### The demo video
+
+```bash
+node video/record.mjs
+```
+
+Records a scripted tour of the demo map to `video/out/observatory-demo.mp4`. It needs Chrome and `ffmpeg`. The tour is a list of scenes in `video/storyboard.mjs`; see [video/README.md](video/README.md) for how to change it.
 
 ## Development
 
@@ -145,21 +192,25 @@ Server options: `--port <n>` (or `OBSERVATORY_PORT`), `--data <dir>` for where `
 hooks/register.tsx           the mod: events, commands, the pane
 hooks/rich.tsx               the pane as the desktop app draws it, in the map's palette
 hooks/logo.ts                the Observatory mark, generated from assets/observatory
+hooks/demo.ts                the pane's side of demo mode
 hooks/data.ts                parsing session records and transcripts (no engine calls)
 hooks/companion.ts           starting the map server and pushing to it
 types/index.d.ts             the contract for what the mod keeps in state
 companion/server.mjs         the map's server
 companion/space.html         the map window
+companion/demo-seed.mjs      the made-up projects demo mode shows, in pane and map
+companion/demo.mjs           expands the seed into projects and sessions, for both sides
 companion/space/main.js      the map: layout, camera, labels, panels, live data
 companion/space/scene.js     the scenery: sky, galaxies, sun, planets, surface lights and auroras
 companion/turn.mjs            recognition of normal end-of-turn records
 companion/space/completion.js final reply selection and completion timing
 companion/space/replay.js    the playback clock for recorded events
 companion/space/city.js      branching street layouts and light timings
-companion/space/galaxy.js    seeded spiral arms, session placement and project framing
+companion/space/galaxy.js    seeded galaxy shapes, session placement and project framing
 companion/space/world.js     seeded planet profiles, call positions and fractures
 companion/space/util.js      shared math
 companion/vendor/three/      three.js 0.187 (MIT), only the files the map imports
+video/record.mjs             records the demo video; video/storyboard.mjs is its script
 tests/pane.test.tsx          pane tests
 tests/*.test.mjs             map tests (node --test)
 assets/observatory/          the logo: full colour, mono, PNG sizes

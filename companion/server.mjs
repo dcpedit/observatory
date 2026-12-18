@@ -15,6 +15,8 @@
 // neither push fake state nor open sessions.
 
 import { endsTurn } from './turn.mjs'
+import { demoProjects, isDemoId } from './demo.mjs'
+import { seed } from './demo-seed.mjs'
 import { createServer } from 'node:http'
 import { randomBytes } from 'node:crypto'
 import { execFile } from 'node:child_process'
@@ -175,6 +177,7 @@ const server = createServer(async (req, res) => {
   // The window asking for a session: the one thing that reaches outside the map.
   if (url.pathname === '/open') {
     if (!isSessionId(body?.appId)) return json(res, 400, { error: 'session' })
+    if (DEMO || isDemoId(body.appId)) return json(res, 200, { ok: false, demo: true })
     execFile('open', [`claude://code/continue?session=${body.appId}`], err => json(res, err ? 500 : 200, { ok: !err }))
     return
   }
@@ -182,6 +185,7 @@ const server = createServer(async (req, res) => {
   if (url.pathname === '/new') {
     const path = state.projects.find(p => p.path === body?.path)?.path
     if (!path) return json(res, 400, { error: 'project' })
+    if (DEMO) return json(res, 200, { ok: false, demo: true })
     execFile('open', [`claude://code/new?folder=${encodeURIComponent(path)}`], err => json(res, err ? 500 : 200, { ok: !err }))
     return
   }
@@ -428,7 +432,7 @@ function startWatch(appId) {
   if (watch?.appId === appId) return true
   stopWatch()
   const w = { appId, files: new Map(), tasks: new Map(), prompts: [], promptNow: '', promptsDirty: new Set(), dirty: new Set(), busy: false, busyDirty: false }
-  if (DEMO) (w.demo = demoSeed(appId)), (w.busy = true)
+  if (DEMO) w.demo = demoSeed(appId)
   else {
     const rec = findRecord(appId)
     if (!rec) return false
@@ -481,76 +485,106 @@ setInterval(() => {
 }, 60_000).unref()
 setInterval(() => send('ping', { at: Date.now() }), 25_000).unref()
 
-// ── --demo: made-up projects, for trying the window with no session attached
+// ── --demo: made-up projects, for trying the window with no session attached. The projects
+// come from demo-seed.mjs, the same ones the pane's /observatory demo shows.
+let demoList = [] // the expanded seed, with each session's profile
 function startDemo() {
-  const names = ['atlas-api', 'claude-mod', 'field-notes', 'ledger', 'harbor-web', 'pipeline', 'orchard', 'signal-kit', 'tessera', 'night-shift', 'cairn', 'lumen-docs', 'relay', 'quartz', 'mosaic', 'ferry']
-  const verbs = ['Fix', 'Refactor', 'Add', 'Investigate', 'Migrate', 'Review', 'Wire up', 'Speed up', 'Document', 'Test']
-  const nouns = ['login flow', 'search index', 'pane layout', 'retry logic', 'CSV export', 'auth tokens', 'dark theme', 'webhook handler', 'onboarding', 'cache layer', 'CI pipeline', 'rate limits']
-  let seed = 7
-  const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296)
-  const pick = a => a[Math.floor(rnd() * a.length)]
   const now = Date.now()
-  const projects = names.map((name, i) => ({
-    path: `/Users/demo/Developer/${name}`,
-    name,
-    parent: '~/Developer',
-    lastAt: now - i * 3_600_000,
-    sessions: Array.from({ length: 2 + Math.floor(rnd() * 14) }, (_, j) => ({
-      appId: `local_demo-${i}-${j}`,
-      title: `${pick(verbs)} ${pick(nouns)}`,
-      ranAt: now - i * 3_600_000 - j * 1_800_000 * rnd(),
-      status: i === 1 && j < 3 ? 'running' : j === 0 && i < 4 ? (i === 2 ? 'waiting' : 'running') : 'done',
-    })),
-  }))
+  demoList = demoProjects(seed, now)
+  const projects = demoList.map(p => ({ ...p, sessions: p.sessions.map(({ appId, title, ranAt, status }) => ({ appId, title, ranAt, status })) }))
   state = { projects, at: now }
-  const running = projects.flatMap(p => p.sessions).filter(s => s.status === 'running')
-  const tools = ['Read', 'Edit', 'Bash', 'Grep', 'Write', 'WebSearch']
+  const running = demoList.flatMap(p => p.sessions).filter(s => s.status === 'running')
+  const tools = ['Read', 'Edit', 'Bash', 'Grep', 'Write', 'WebSearch', 'mcp__github__get_issue', 'TodoWrite']
+  let n = 0
   setInterval(() => {
-    const e = { appId: pick(running).appId, kind: 'tool', label: pick(tools), at: Date.now() }
+    const e = { appId: running[n % running.length].appId, kind: 'tool', label: tools[(n * 5) % tools.length], at: Date.now() }
+    n++
     recent.push(e)
     if (recent.length > 40) recent.shift()
     send('activity', e)
   }, 1700)
 }
+const demoSession = appId => demoList.flatMap(p => p.sessions).find(s => s.appId === appId)
 
-// A made-up session at work: calls start and finish, agents come and go.
-const DEMO_CALLS = [
-  ['Read', 'hooks/register.tsx', '1\timport { atom, read, update } from \'claude-code\'\n2\timport type { Elements } from \'claude-code\''],
-  ['Grep', 'pushState', 'hooks/companion.ts:71\nhooks/register.tsx:140'],
-  ['Edit', 'companion/map.html', 'The file companion/map.html has been updated.'],
-  ['Bash', 'Run the test suite', ' 12 pass\n 0 fail\nRan 12 tests across 3 files. [0.41s]'],
-  ['Write', 'companion/server.mjs', 'File created successfully'],
-  ['Glob', 'src/**/*.ts', 'src/auth/token.ts\nsrc/auth/login.ts\nsrc/index.ts'],
-  ['WebSearch', 'webgl point sprite size limits', '5 results'],
-  ['Bash', 'Type-check the project', 'src/auth/token.ts(41,7): error TS2322: Type \'string\' is not assignable to type \'number\'.'],
-  ['mcp__github__get_issue', 'issue 412', '{ "title": "Login loops on expired token" }'],
-]
-const DEMO_AGENTS = ['Trace the login redirect', 'Audit retry logic', 'Find callers of parseRecord', 'Review the diff']
+// A call: tool, what it was given, what came back, whether it failed.
+const C = {
+  read: ['Read', 'src/auth/token.ts', "1\texport function isExpired(token: Token, now: number) {\n2\t  return token.exp < now\n3\t}"],
+  grep: ['Grep', 'refreshToken', 'src/auth/login.ts:41\nsrc/auth/token.ts:12\nsrc/api/client.ts:88'],
+  glob: ['Glob', 'src/**/*.ts', 'src/auth/token.ts\nsrc/auth/login.ts\nsrc/api/client.ts\nsrc/index.ts'],
+  edit: ['Edit', 'src/auth/token.ts', 'The file src/auth/token.ts has been updated.'],
+  write: ['Write', 'tests/auth/token.test.ts', 'File created successfully'],
+  test: ['Bash', 'Run the test suite', ' 42 pass\n 0 fail\nRan 42 tests across 9 files. [1.21s]'],
+  build: ['Bash', 'Build the project', 'Built in 3.4s'],
+  todo: ['TodoWrite', 'Plan the fix', 'Todos updated'],
+  search: ['WebSearch', 'double-entry bookkeeping library comparison', '8 results'],
+  fetch: ['WebFetch', 'https://example.com/docs/accounting', 'Fetched 14 KB'],
+  issue: ['mcp__github__get_issue', 'issue 412', '{ "title": "Login loops on expired token" }'],
+  ticket: ['mcp__linear__create_issue', 'Track the retry audit', '{ "id": "ENG-231" }'],
+  failTest: ['Bash', 'Run the auth tests', ' 39 pass\n 3 fail\nerror: expected 200, received 401', true],
+  failTsc: ['Bash', 'Type-check the project', "src/auth/token.ts(41,7): error TS2322: Type 'string' is not assignable to type 'number'.", true],
+  failEdit: ['Edit', 'src/api/client.ts', 'String to replace not found in file.', true],
+  ask: ['AskUserQuestion', 'Which charting library should the dashboard use?', ''],
+}
+const MIX = {
+  everyday: [C.read, C.read, C.grep, C.glob, C.edit, C.edit, C.write, C.test, C.build, C.todo],
+  failing: [C.read, C.grep, C.edit, C.failTest, C.failTsc, C.failEdit, C.test, C.failTest],
+  web: [C.search, C.search, C.fetch, C.fetch, C.issue, C.ticket, C.read, C.write],
+  tour: [C.read, C.grep, C.edit, C.write, C.test, C.todo, C.search, C.fetch, C.issue, C.ticket, C.failTsc],
+}
+const DEMO_AGENTS = ['Trace the login redirect', 'Audit retry logic', 'Find callers of refreshToken', 'Review the diff', 'Survey charting libraries']
+const DEMO_PROMPTS = ['Fix the login loop on expired tokens and add a regression test', 'Why is the webhook handler timing out?', 'Rename refreshToken to renewToken everywhere', 'Add a dark theme toggle to settings', 'Write tests for the retry logic', 'Summarise what changed this week', 'Make the export respect the date filter', 'Clean up the unused imports']
+const REPLY = ['Done. Here is what I found and what I changed.', 'The token check compared seconds with milliseconds, so every token looked expired.']
+
+// What the map draws inside a demo session. prompts: how many past ones; calls: per prompt;
+// agents: the chance a call is an agent, nested: that an agent starts one of its own;
+// live: it keeps working while you watch (quiet: how long it thinks before its first call);
+// waiting: its last prompt ends on a question to you; earlier: calls from before its first
+// prompt, as a long transcript read from its end shows them.
+const DEMO_PROFILES = {
+  live: { prompts: 6, calls: [4, 14], agents: 0.14, nested: 0.4, mix: 'everyday', live: true, quiet: 2000 },
+  thinking: { prompts: 3, calls: [3, 8], agents: 0.1, nested: 0.2, mix: 'everyday', live: true, quiet: 14000 },
+  waiting: { prompts: 4, calls: [3, 9], agents: 0.1, nested: 0.2, mix: 'web', waiting: true },
+  failing: { prompts: 5, calls: [4, 10], agents: 0.05, nested: 0, mix: 'failing' },
+  agents: { prompts: 4, calls: [5, 10], agents: 0.5, nested: 0.7, mix: 'everyday' },
+  web: { prompts: 4, calls: [3, 9], agents: 0.1, nested: 0, mix: 'web' },
+  complete: { prompts: 5, calls: [4, 12], agents: 0.12, nested: 0.3, mix: 'everyday' },
+  quick: { prompts: 2, calls: [0, 0], agents: 0, nested: 0, mix: 'everyday' },
+  long: { prompts: 14, calls: [2, 7], agents: 0.08, nested: 0.2, mix: 'everyday', earlier: true },
+  tour: { prompts: 6, calls: [6, 14], agents: 0.25, nested: 0.6, mix: 'tour' },
+  filler: { prompts: 3, calls: [2, 8], agents: 0.08, nested: 0.2, mix: 'everyday' },
+}
+
 function demoSeed(appId) {
   let seed = [...appId].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7)
   const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296)
-  return { rnd, n: 0 }
+  const s = demoSession(appId)
+  const profile = DEMO_PROFILES[s?.profile] ?? DEMO_PROFILES.filler
+  // a session that last ran hours ago has its history end then, not now
+  return { rnd, n: 0, profile, title: s?.title, end: s ? Math.min(s.ranAt, Date.now()) : Date.now() }
 }
-const DEMO_PROMPTS = ['Fix the login loop on expired tokens and add a regression test', 'Why is the webhook handler timing out?', 'Rename parseRecord to readRecord everywhere', 'Add a dark theme toggle to settings', 'Write tests for the retry logic', 'Summarise what changed this week', 'Make the export respect the date filter', 'Clean up the unused imports']
+
 function demoTick(w) {
-  const { rnd } = w.demo
+  const { rnd, profile } = w.demo
   const first = w.demo.n === 0
   const now = Date.now()
-  const ask = (back = 0) => {
+  const pool = MIX[profile.mix]
+  // the newest prompt is the session's own title, as a first prompt usually names a session
+  const ask = (at = now, text = DEMO_PROMPTS[w.prompts.length % DEMO_PROMPTS.length]) => {
     const id = `prompt_demo${w.prompts.length}`
-    w.prompts.push({ id, text: DEMO_PROMPTS[w.prompts.length % DEMO_PROMPTS.length], at: now - back })
+    w.prompts.push({ id, text, at })
     w.promptNow = id
     w.promptsDirty.add(id)
   }
-  const add = (parent, back = 0) => {
-    const c = DEMO_CALLS[Math.floor(rnd() * DEMO_CALLS.length)]
+  const add = (parent, at = 0, c = pool[Math.floor(rnd() * pool.length)], prompt = w.promptNow) => {
     const id = `toolu_demo${w.demo.n++}`
-    w.tasks.set(id, { id, prompt: parent ? '' : w.promptNow, kind: 'tool', name: c[0], label: c[1], agentType: '', parent, status: back ? (c[2].includes('error') ? 'error' : 'done') : 'running', startedAt: now - back, endedAt: back ? now - back + 900 : 0, output: back ? c[2] : '', out: c[2] })
+    const failed = c[3] === true
+    w.tasks.set(id, { id, prompt: parent ? '' : prompt, kind: 'tool', name: c[0], label: c[1], agentType: '', parent, status: at ? (failed ? 'error' : 'done') : 'running', startedAt: at || now, endedAt: at ? at + 900 : 0, output: at ? c[2] : '', out: c[2], failed })
     w.dirty.add(id)
+    return id
   }
-  const spawn = (back = 0, parent = null) => {
+  const spawn = (at = 0, parent = null) => {
     const id = `toolu_demo${w.demo.n++}`
-    w.tasks.set(id, { id, prompt: parent ? '' : w.promptNow, kind: 'agent', name: 'Agent', label: DEMO_AGENTS[Math.floor(rnd() * DEMO_AGENTS.length)], agentType: rnd() < 0.5 ? 'Explore' : 'general-purpose', parent, status: back ? 'done' : 'running', startedAt: now - back, endedAt: back ? now - back / 2 : 0, output: back ? 'Report: done.' : '' })
+    w.tasks.set(id, { id, prompt: parent ? '' : w.promptNow, kind: 'agent', name: 'Agent', label: DEMO_AGENTS[Math.floor(rnd() * DEMO_AGENTS.length)], agentType: rnd() < 0.5 ? 'Explore' : 'general-purpose', parent, status: at ? 'done' : 'running', startedAt: at || now, endedAt: at ? at + 12_000 : 0, output: at ? 'Report: 3 findings.' : '' })
     w.dirty.add(id)
     return id
   }
@@ -560,34 +594,54 @@ function demoTick(w) {
     w.dirty.add(id)
   }
   const begin = () => {
-    ask()
+    ask(now, w.demo.title && !w.prompts.some(x => x.text === w.demo.title) ? w.demo.title : undefined)
     say('Note', 'I’ll check the relevant files first.')
     setBusy(w, true)
     w.demo.asked = now
   }
   if (first) {
-    // a history: prompts with their calls, some with agents, one agent with an agent of its own
-    for (let p = 9; p > 0; p--) {
-      const t0 = p * 600_000
-      ask(t0)
-      const calls = p % 4 === 2 ? 0 : 3 + Math.floor(rnd() * 14) // some prompts are simply answered
+    const end = w.demo.end
+    const spacing = 600_000
+    const t0 = end - (profile.prompts + 1) * spacing
+    // calls from before the first prompt read: grouped under "(earlier in this session)"
+    if (profile.earlier) for (let i = 0; i < 6; i++) add(null, t0 - (6 - i) * 20_000, undefined, promptFor(w, t0 - 130_000))
+    for (let p = 0; p < profile.prompts; p++) {
+      const start = t0 + p * spacing
+      const newest = p === profile.prompts - 1 && !profile.waiting && !profile.live
+      ask(start, newest && w.demo.title ? w.demo.title : undefined)
+      const [lo, hi] = profile.calls
+      const calls = lo + Math.floor(rnd() * (hi - lo + 1))
+      if (calls) say('Note', 'I’ll check the relevant files first.', start + 500)
       for (let i = 0; i < calls; i++) {
-        const back = t0 - (i + 1) * 20_000
-        if (rnd() < 0.14) { const a = spawn(back); for (let j = 0; j < 3 + Math.floor(rnd() * 6); j++) add(a, back - (j + 1) * 2000); if (rnd() < 0.4) { const b = spawn(back - 15_000, a); for (let j = 0; j < 3; j++) add(b, back - 16_000 - j * 1500) } }
-        else add(null, back)
+        const at = start + (i + 1) * 20_000
+        if (rnd() < profile.agents) {
+          const a = spawn(at)
+          for (let j = 0; j < 3 + Math.floor(rnd() * 6); j++) add(a, at + (j + 1) * 1500)
+          if (rnd() < profile.nested) {
+            const b = spawn(at + 4000, a)
+            for (let j = 0; j < 3; j++) add(b, at + 5000 + j * 1500)
+          }
+        } else add(null, at)
       }
-      if (calls) say('Note', 'I’ll check the relevant files first.', now - t0 + 500)
-      say('Reply', 'Done. Here is what I found and what I changed.', now - t0 + (calls + 2) * 20_000,
-        'Done. Here is what I found and what I changed.\nThe token check compared seconds with milliseconds, so every token looked expired.')
+      say('Reply', REPLY[0], start + (calls + 2) * 20_000, REPLY.join('\n'))
     }
-    begin()
+    if (profile.waiting) {
+      // it looked around, then stopped to ask: the question is still open
+      ask(end - 120_000, w.demo.title)
+      say('Note', 'Let me compare the options first.', end - 119_000)
+      for (let i = 0; i < 4; i++) add(null, end - 110_000 + i * 15_000)
+      add(null, 0, C.ask)
+      setBusy(w, false)
+    } else if (profile.live) begin()
+    else setBusy(w, false)
     return flush(w, true)
   }
+  if (!profile.live) return flush(w, false)
   const live = [...w.tasks.values()].filter(t => t.status === 'running')
   const agents = live.filter(t => t.kind === 'agent')
   for (const t of live) {
     const age = now - t.startedAt
-    if (t.kind === 'tool' && age > 1200 + rnd() * 2500) Object.assign(t, { status: t.out.includes('error') ? 'error' : 'done', endedAt: now, output: t.out }), w.dirty.add(t.id)
+    if (t.kind === 'tool' && age > 1200 + rnd() * 2500) Object.assign(t, { status: t.failed ? 'error' : 'done', endedAt: now, output: t.out }), w.dirty.add(t.id)
     if (t.kind === 'agent' && age > 14_000 + rnd() * 8000 && !live.some(c => c.parent === t.id)) Object.assign(t, { status: 'done', endedAt: now, output: 'Report: 3 findings.' }), w.dirty.add(t.id)
   }
   // Let outstanding calls finish, then leave time to see the completed city.
@@ -595,14 +649,16 @@ function demoTick(w) {
     if (now - w.demo.answered > 12_000) begin()
     return flush(w, false)
   }
-  if (now - w.demo.asked > 20_000) {
+  if (now - w.demo.asked > 20_000 + profile.quiet) {
     if (!live.length) {
-      say('Reply', 'Done. Here is what I found and what I changed.')
+      say('Reply', REPLY[0], now, REPLY.join('\n'))
       setBusy(w, false)
       w.demo.answered = now
     }
     return flush(w, false)
   }
+  // still thinking: golden streets grow at the next site before the first call
+  if (now - w.demo.asked < profile.quiet) return flush(w, false)
   const r = rnd()
   if (r < 0.1 && agents.length < 3) spawn(0, agents.length && rnd() < 0.3 ? agents[0].id : null)
   else if (r < 0.45 && agents.length) add(agents[Math.floor(rnd() * agents.length)].id)
