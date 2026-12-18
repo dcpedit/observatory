@@ -1,6 +1,6 @@
 // The Observatory map as a universe: what is where, what it means, the labels, the console, the live data.
 // What it all looks like is scene.js.
-import { entrySlope, flightFrame, flightProgress, nearestAngle, wheelTail, zoomPace, zoomWeight } from './camera.js'
+import { entrySlope, flightFrame, flightProgress, nearestAngle, wheelGuard, wheelTail, zoomPace, zoomWeight } from './camera.js'
 import { orbitSweep, worldFor, fractureStrength, callSites, PLANET_R } from './world.js'
 import { frameProjects, overviewPitch, overviewYaw, galaxyFor, galaxyPitch, sessionSites } from './galaxy.js'
 import { CAPTION_AT, finalReply, finaleTime } from './completion.js'
@@ -319,7 +319,7 @@ function watch(id) {
   api('/watch', { appId: id }).then(r => { if (id && focusS && focusS.id === id && (!r || !r.ok)) { watchState = 'missing'; chrome() } })
 }
 function go(lv, ref, shortcut = false) {
-  wheelDir = null
+  momentum = null
   stopReplay()
   const was = focusS && focusS.id
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -419,9 +419,9 @@ stage.addEventListener('click', e => {
 stage.addEventListener('dblclick', e => { const hit = pick(e.offsetX, e.offsetY); if (hit) enter(hit) })
 // Zooming is how you change layer: far enough in and the next one opens, far enough out and it closes.
 // The camera leans toward the current zoom destination before it opens.
-// Keep a single trackpad gesture on its original layer, including its momentum.
+// Filter the momentum of a layer change without blocking sustained scrolling.
 // What a click has marked is what zooming in heads for; with nothing marked, it is what the pointer is nearest.
-let wheelAt = 0, wheelDir = null
+let momentum = null
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform)
 stage.addEventListener('wheel', e => {
   e.preventDefault()
@@ -429,10 +429,9 @@ stage.addEventListener('wheel', e => {
   // goes in. A pinch arrives as a wheel with ctrl held, and already has the right sign.
   const dy = MAC && !e.ctrlKey ? -e.deltaY : e.deltaY
   if (!dy) return
-  const t = performance.now(), gap = t - wheelAt, was = level, inward = dy < 0
-  wheelAt = t
-  if (wheelTail(wheelDir, inward, gap, !!cam.flight)) return
-  wheelDir = null
+  if (wheelTail(momentum, dy, performance.now(), !!cam.flight)) return
+  const was = level, inward = dy < 0
+  momentum = null
   interruptFlight()
   const previousGoal = cam.tDist
   // the last layer has nothing beneath it: zooming in stops while its calls still fill the view
@@ -465,7 +464,7 @@ stage.addEventListener('wheel', e => {
     else if (!inward && cam.tDist > 16) go(1, focusC)
   } else if (!inward && cam.tDist > ORBIT_DIST * 1.7) go(2, focusS)
   if (level !== was) {
-    wheelDir = inward
+    momentum = wheelGuard(cam.flight, dy)
     cam.flight.slope = entrySlope(cam.dist, previousGoal, cam.flight)
   }
 }, { passive: false })

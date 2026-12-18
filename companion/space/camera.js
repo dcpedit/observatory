@@ -46,10 +46,20 @@ export function zoomPace(start, current, end, fallback) {
   return total < 1e-8 ? fallback : 1 - zoomWeight(start, current) / total
 }
 
-// After crossing a layer, require a quiet gap after the gesture before
-// taking more input in the same direction. Reversals are always deliberate.
-export function wheelTail(direction, inward, gap, flying) {
-  return direction === inward && (flying || gap < 220)
+// Suppress residual momentum only briefly after arrival. The deadline is
+// fixed when the flight begins, so ignored events can never extend it.
+export function wheelGuard(flight, delta) {
+  return { delta, last: flight.start, until: flight.start + flight.duration + 140, renewed: false }
+}
+
+export function wheelTail(guard, delta, now, flying) {
+  if (!guard || Math.sign(delta) !== Math.sign(guard.delta)) return false
+  // A pause or renewed acceleration can start a new stroke just before
+  // landing. Remember it so the first post-flight event is accepted.
+  if (now - guard.last >= 140 || Math.abs(delta) > Math.abs(guard.delta) * 1.5 + 2) guard.renewed = true
+  guard.last = now
+  guard.delta = delta
+  return flying || (!guard.renewed && now < guard.until)
 }
 
 // Match the logarithmic zoom speed already visible at the layer boundary.

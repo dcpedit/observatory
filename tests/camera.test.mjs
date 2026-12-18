@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { entrySlope, flightFrame, flightProgress, nearestAngle, wheelTail, zoomPace, zoomWeight } from '../companion/space/camera.js'
+import { entrySlope, flightFrame, flightProgress, nearestAngle, wheelGuard, wheelTail, zoomPace, zoomWeight } from '../companion/space/camera.js'
 import { orbitSweep } from '../companion/space/world.js'
 
 const levels = [
@@ -80,13 +80,29 @@ test('off-centre star framing depends on zoom distance, not trackpad event count
   assert.ok(zoomWeight(100, 99.9) < .002)
 })
 
-test('same-direction momentum cannot move the next layer, even after a long flight', () => {
-  for (const inward of [true, false]) {
-    assert.equal(wheelTail(null, inward, 1, false), false)
-    assert.equal(wheelTail(inward, inward, 300, true), true)
-    assert.equal(wheelTail(inward, inward, 30, false), true)
-    assert.equal(wheelTail(inward, inward, 300, false), false)
-    assert.equal(wheelTail(inward, !inward, 5, true), false)
+test('continuous outward scrolling resumes after the planet flight without a pause', () => {
+  const guard = wheelGuard({ start: 0, duration: 950 }, 20)
+  let distance = 3.9
+  for (let now = 10; now <= 1800; now += 10) {
+    if (!wheelTail(guard, 20, now, now < 950)) distance *= Math.exp(20 * .0015)
+    if (now <= 950) assert.equal(distance, 3.9)
+  }
+  assert.ok(distance > 16, 'reaches the galaxy threshold')
+})
+
+test('decaying momentum is filtered but new strokes and reversals are recognized', () => {
+  for (const sign of [-1, 1]) {
+    const start = () => wheelGuard({ start: 0, duration: 1150 }, sign * 100)
+    const guard = start()
+    for (let now = 10; now <= 1200; now += 10) {
+      assert.ok(wheelTail(guard, sign * 100 * Math.exp(-now / 250), now, now < 1150))
+    }
+    assert.equal(wheelTail(guard, sign * 25, 1210, false), false)
+    assert.equal(wheelTail(start(), -sign * 10, 50, true), false)
+    assert.equal(wheelTail(start(), sign * 10, 1155, false), false)
+    const next = start()
+    assert.equal(wheelTail(next, sign * 10, 1100, true), true)
+    assert.equal(wheelTail(next, sign * 10, 1160, false), false)
   }
 })
 
