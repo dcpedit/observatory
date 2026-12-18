@@ -579,7 +579,7 @@ uniform sampler2D uUrban;
 uniform float uSettlement;
 uniform vec3 uAxis;
 ${RING_BANDS}
-uniform float uComplete, uType, uDim, uOpacity, uDeep, uTime, uTilt;
+uniform float uType, uDim, uOpacity, uDeep, uTime, uTilt;
 uniform vec3 uL, uA, uB, uC, uAtm, uOffset, uTerrain, uWeather;
 varying vec3 vObj, vN, vW;
 ${NOISE}
@@ -699,20 +699,6 @@ void main() {
     col = mix(col, col * vec3(.27,.30,.36) + vec3(.009,.014,.023), built);
     emission *= 1. - .60 * town * day;
   }
-  // At system scale the real city is subpixel and may be on the far side.
-  // Use a small cluster of gold lights on the visible disk as its map symbol.
-  if (uComplete > 0.) {
-    vec2 q = (mat3(viewMatrix) * N).xy - vec2(.23,-.20);
-    float footprint = exp(-9. * dot(q,q));
-    float lights = exp(-56. * dot(q,q));
-    for (int i = 0; i < 5; i++) {
-      float a = float(i) * 2.4 + uTilt;
-      vec2 block = q + vec2(sin(a),cos(a)) * (.15 + .047 * float(i));
-      lights += .68 * exp(-125. * dot(block,block));
-    }
-    col *= 1. - .68 * footprint * uComplete;
-    emission += vec3(1.,.45,.07) * (lights * 2.2 + .26 * footprint) * uComplete;
-  }
   gl_FragColor = vec4((col + emission) * uDim, uOpacity);
 }`
 // Each failure gets a small curved patch, tangent to its call's location. Work
@@ -790,7 +776,7 @@ function makePlanet(world) {
   const vector = values => ({ value: new THREE.Vector3(...values) })
   const uniforms = {
     uUrban: { value: urban.texture }, uSettlement: { value: 0 },
-    uComplete: { value: 0 }, uRing: { value: new THREE.Vector2(world.rings ? .85 * world.ringWidth : 0, world.ringPhase) },
+    uRing: { value: new THREE.Vector2(world.rings ? .85 * world.ringWidth : 0, world.ringPhase) },
     uAxis: vector([0, 1, 0]),
     uTime, uOpacity: { value: 1 }, uType: { value: world.type }, uTilt: { value: world.tilt },
     uDim: { value: 1 }, uDeep: { value: 0 }, uL: vector([1, 0, 0]),
@@ -811,14 +797,14 @@ function makePlanet(world) {
   mesh.add(ring)
   // a moon for each agent the prompt sent out: bare rock, lit by the same sun
   const mu = {
-    ...uniforms, uSettlement: { value: 0 }, uComplete: { value: 0 }, uRing: { value: new THREE.Vector2() }, uOffset: vector(world.offset.map(v => v + 31)), uType: { value: 0 },
+    ...uniforms, uSettlement: { value: 0 }, uRing: { value: new THREE.Vector2() }, uOffset: vector(world.offset.map(v => v + 31)), uType: { value: 0 },
     uDeep: { value: 0 }, uA: vector([.16, .15, .14]), uB: vector([.56, .53, .5]), uWeather: vector([0, 0, 0]),
   }
   const moonMat = new THREE.ShaderMaterial({ uniforms: mu, vertexShader: PLANET_VS, fragmentShader: PLANET_FS })
   const moons = Array.from({ length: 4 }, () => new THREE.Mesh(moonGeo, moonMat))
   const orbit = new THREE.Line(circle, new THREE.LineBasicMaterial({ ...add, color: 0x6f8fd8, opacity: 0 }))
   orbit.frustumCulled = false
-  const o = { mesh, ring, moons, moonMat, orbit, key: world.key, deep: 0, yaw: 0 }
+  const o = { mesh, ring, moons, moonMat, orbit, key: world.key, deep: 0 }
   scene.add(mesh, orbit, ...moons)
   planets.set(world.key, o)
   return o
@@ -860,11 +846,9 @@ function stepPlanets(s) {
     }
     // a little dimmed once you are down at it, so what is built on it stands out
     u.uSettlement.value = mine && s.cities.length ? o.deep : 0
-    u.uComplete.value = p.complete ? (1 - s.deep) ** 2 : 0
     u.uDim.value = dim * lerp(1, world.type === 3 ? .62 : .85, o.deep); u.uDeep.value = o.deep
     // Terrain, rings and scars share local coordinates with the route.
-    if (mine) o.yaw = p.yaw || 0
-    o.mesh.rotation.y = -o.yaw
+    o.mesh.rotation.y = -p.yaw
     if (o.mesh.visible) stepScars(o, p)
     o.ring.visible = world.rings
     if (world.rings) {

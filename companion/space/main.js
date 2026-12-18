@@ -1,6 +1,6 @@
 // The Observatory map as a universe: what is where, what it means, the labels, the console, the live data.
 // What it all looks like is scene.js.
-import { entrySlope, flightFrame, flightProgress, nearestAngle, systemVisibility, wheelGuard, wheelTail, zoomPace, zoomWeight } from './camera.js'
+import { entrySlope, flightFrame, flightProgress, approachRotation, systemVisibility, wheelGuard, wheelTail, zoomPace, zoomWeight } from './camera.js'
 import { orbitUnit, planetRadius, orbitSweep, worldFor, fractureStrength, callSites, PLANET_R } from './world.js'
 import { frameProjects, overviewPitch, overviewYaw, galaxyFor, galaxyPitch, sessionSites } from './galaxy.js'
 import { CAPTION_AT, finalReply, finaleTime } from './completion.js'
@@ -186,8 +186,10 @@ function recount(changed) {
     // A full snapshot can replace events. An incremental update only
     // invalidates the prompt it belongs to, not the whole solar system.
     if (changed === 'all' || changed === p.id) p.layout = null
-    if (p.failed && !p.layout) p.layout = callSites(p.events)
-    p.scars = p.layout?.scars ?? []
+    p.layout ??= callSites(p.events)
+    p.scars = p.layout.scars
+    // Present the newest site on the near side before the first orbital frame.
+    p.yaw ??= Math.PI / 2 - cam.tYaw + .3 - p.layout.last
   }
 }
 const promptLive = p => !p.interrupted && (p.running > 0 || (!p.reply && p.k === 0 && focusS?.session.status === 'running'))
@@ -325,17 +327,16 @@ function go(lv, ref, shortcut = false) {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
   const entering = lv === 3 && level !== 3
   const leaving = lv === 2 && level === 3 && focusS === ref
-  const globe = entering ? ref : leaving ? focusP : null
   // Start at the displayed pose, even when reversing an unfinished flight.
   cam.tYaw = cam.yaw
   if (lv === 1) cam.tPitch = galaxyPitch(ref, cam.tYaw)
   else if (lv !== level) cam.tPitch = [overviewPitch, 0, .72, .34][lv]
   if (entering) {
-    ref.approach = { yaw: cam.yaw, pitch: cam.pitch, globe: ref.yaw ?? 0 }
+    ref.approach = { yaw: cam.yaw, pitch: cam.pitch }
     if (!reduced) cam.tYaw -= .28 * orbitSweep(ref, cam.yaw)
-  } else if (leaving && globe?.approach) {
-    cam.tYaw = globe.approach.yaw
-    cam.tPitch = globe.approach.pitch
+  } else if (leaving && focusP?.approach) {
+    cam.tYaw = focusP.approach.yaw
+    cam.tPitch = focusP.approach.pitch
   }
   cam.flight = {
     waitFor: shortcut ? ref.id : null, start: performance.now(), depth: deep, target: cam.target.slice(),
@@ -353,17 +354,15 @@ function go(lv, ref, shortcut = false) {
   else if (lv === 1) { focusC = ref; focusS = focusP = null; cam.tDist = projectDist(ref) }
   else if (lv === 2) { focusS = ref; focusC = ref.cluster; focusP = null; chain = []; cam.tDist = SESSION_DIST }
   else {
-    // the globe is turned so that the newest light faces you, the route trailing back across its face
-    focusP = ref; ref.face = Math.PI / 2 - cam.tYaw
+    focusP = ref
+    const ideal = Math.PI / 2 - cam.tYaw + .3 - ref.layout.last
+    const rotate = approachRotation(ref.yaw, reduced ? ref.yaw : ideal, reduced ? 0 : ref.world.spin, cam.flight)
+    cam.flight.rotate = rotate
+    // Anchor subsequent live calls to the actual landing angle. Otherwise
+    // the first chain refresh would finish the discarded part of the turn.
+    ref.face = rotate(1, 1) + ref.layout.last - .3
     for (const t of tasks.values()) if (t.prompt === ref.id) t.rel = null
     buildChain(true)
-    // Start at the orientation visible in the solar system, on the nearest lap.
-    ref.yaw = nearestAngle(ref.yaw ?? 0, ref.yawTo)
-  }
-  if (globe && !reduced) {
-    cam.flight.globe = globe.yaw ?? 0
-    cam.flight.turn = entering ? globe.yawTo : nearestAngle(globe.approach?.globe ?? cam.flight.globe, cam.flight.globe)
-    if (leaving) globe.yawTo = cam.flight.turn
   }
   cam.flight.end = { unit: lv === 3 ? orbitUnit(ref) : 1, dist: cam.tDist, yaw: cam.tYaw, pitch: cam.tPitch }
   const now = focusS && focusS.id
@@ -552,6 +551,10 @@ function frame(now) {
   for (const c of clusters) { c.lay ||= v => tilt(c, v); for (const n of c.nodes) stepBody(n, dt, c.center, c.lay) }
   if (level >= 2) for (const p of prompts) {
     placePrompt(p, dt); stepBody(p, dt, focusS.pos)
+    if (p !== focusP && !reduceMotion.matches) {
+      const rate = p === cam.departing?.planet ? 1 - smooth(deep) : 1
+      p.yaw += p.world.spin * dt * rate
+    }
     const radius = planetOf(p).radius
     p.rad = lerp(p.rad ?? radius, radius, ease)
   }
@@ -561,11 +564,12 @@ function frame(now) {
   // Use the mesh's exact radius, including its birth animation, for every layer.
   const scale = planet ? planetRadius(planet) / PLANET_R : 1
   if (planet) {
-    // the globe turns to keep the newest light facing you; everything on and round it turns with it
-    const yaw = replay ? replay.yaw : planet.yawTo
-    planet.yaw = !replay && flight?.globe != null
-      ? lerp(flight.globe, flight.turn, pose.glide)
-      : lerp(planet.yaw, yaw, 1 - Math.exp(-dt * (replay ? 7 : 2)))
+    // On departure the network follows the globe, with no rewind.
+    if (focusP) {
+      planet.yaw = !replay && flight?.rotate
+        ? flight.rotate(progress, pose.glide)
+        : lerp(planet.yaw, replay ? replay.yaw : planet.yawTo, 1 - Math.exp(-dt * (replay ? 7 : 2)))
+    }
     const spin = v => rotY(planet.yaw, v).map(x => x * scale)
     for (const t of calls) stepBody(t, dt, planet.pos, spin)
   }
@@ -641,7 +645,6 @@ function frame(now) {
       else t.fracture = lerp(t.fracture ?? (p === focusP ? 0 : 1), target, ease)
     }
     p.px = p.scr ? Math.max(3.5, planetRadius(p) * cssPx / p.scr[2]) : 0
-    p.complete = !!p.reply && !live
     // a world whose prompt is being worked on glows, and the glow breathes
     if (live && p !== planet) put(p.pos, STATUS.running, .55 * p.opacity * Math.min(1, p.grow * 2), planetRadius(p) * (6.5 + Math.sin(time * 4) * .9), 0, 3)
   }

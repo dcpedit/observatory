@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { entrySlope, flightFrame, flightProgress, nearestAngle, sunTransition, systemVisibility, wheelGuard, wheelTail, zoomPace, zoomWeight } from '../companion/space/camera.js'
+import { approachRotation, entrySlope, flightFrame, flightProgress, nearestAngle, sunTransition, systemVisibility, wheelGuard, wheelTail, zoomPace, zoomWeight } from '../companion/space/camera.js'
 import { orbitSweep, orbitUnit, planetRadius, PLANET_R } from '../companion/space/world.js'
 
 const levels = [
@@ -182,4 +182,20 @@ test('sunspots vanish before the disk dims and the halo outlasts the disk', () =
   }
   assert.ok(sunTransition(.66).halo > 0)
   assert.deepEqual(previous, { detail: 0, disk: 0, halo: 0 })
+})
+
+test('the approach settles early on the nearest lap and never forces a large turn', () => {
+  const flight = { duration: 1450, depth: 0 }
+  for (const delta of [-2, -.04, .04, 2]) {
+    const rotate = approachRotation(.7, .7 + delta + 8 * Math.PI, .005, flight)
+    const end = .7 + Math.sign(delta) * Math.min(Math.abs(delta), Math.PI / 15)
+    assert.equal(rotate(0, 0), .7)
+    assert.ok(Math.abs(rotate(.45, .42) - end) < 1e-10)
+    assert.equal(rotate(.45, .42), rotate(1, 1))
+  }
+})
+
+test('reversing near the surface preserves the visible longitude', () => {
+  const rotate = approachRotation(.9, 3, -.006, { duration: 1450, depth: .65 })
+  for (const t of [0, .2, .5, 1]) assert.equal(rotate(t, t), .9)
 })

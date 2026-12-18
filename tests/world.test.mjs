@@ -75,3 +75,9 @@ test('the automatic camera sweep never carries the sun across the globe', () => 
     assert.ok(Math.cos(yaw) * Math.cos(yaw - sweep) >= -1e-12)
   }
 })
+
+test('worlds rotate slowly in both directions', () => {
+  const speeds = Array.from({ length: 64 }, (_, i) => worldFor('session', i).spin)
+  assert.ok(speeds.every(v => Math.abs(v) >= .003 && Math.abs(v) <= .007))
+  assert.ok(Math.min(...speeds) < 0 && Math.max(...speeds) > 0)
+})

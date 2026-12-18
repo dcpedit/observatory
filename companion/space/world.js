@@ -33,6 +33,7 @@ export function worldFor(sessionId, promptId) {
   const key = JSON.stringify([sessionId, promptId])
   const terrain = rng(hash('terrain:' + key)), weather = rng(hash('weather:' + key))
   const colour = rng(hash('colour:' + key)), orbit = rng(hash('orbit:' + key))
+  const rotation = rng(hash('rotation:' + key))
   const type = Math.floor(terrain() * families.length)
   const [name, palettes] = families[type]
   const palette = palettes[Math.floor(colour() * palettes.length)]
@@ -43,6 +44,7 @@ export function worldFor(sessionId, promptId) {
   const clouds = [0, .85, .16, .34, 0, .19, .95, .55][type]
   const density = [0, 1, .54, .58, 1.3, .48, 1, .95][type]
   return {
+    spin: (rotation() < .5 ? -1 : 1) * (.003 + .004 * rotation()),
     key, name, type, low, high, accent, atmosphere,
     offset: [terrain() * 80, terrain() * 80, terrain() * 80],
     frequency: lerp(1.8, 4.8, terrain()),

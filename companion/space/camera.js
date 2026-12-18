@@ -44,6 +44,22 @@ export function nearestAngle(angle, current) {
   return current + Math.atan2(Math.sin(delta), Math.cos(delta))
 }
 
+// Correct at most 12 degrees while the globe is still small. Carry its
+// orbital spin into the dive, easing that velocity to zero by the same point.
+// Reversing a partial departure leaves less room for a correction.
+export function approachRotation(start, ideal, speed, flight) {
+  const room = Math.max(0, 1 - flight.depth / .36)
+  const limit = room * Math.PI / 15
+  const delta = nearestAngle(ideal, start) - start
+  const drift = speed * flight.duration * .4 / 1000 * room
+  const turn = Math.max(-limit, Math.min(limit, delta)) - drift / 2
+  return (progress, glide) => {
+    const t = Math.min(1, glide / .36)
+    const u = Math.min(1, progress / .4)
+    return start + turn * t * t * (3 - 2 * t) + drift * u * (1 - u / 2)
+  }
+}
+
 // A shortcut waits at its starting pose until its session's snapshot
 // supplies a destination. A late snapshot must not redirect a fallback.
 export function flightProgress(flight, now, missing) {
