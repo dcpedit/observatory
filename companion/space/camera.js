@@ -5,7 +5,7 @@ import { lerp } from './util.js'
 // residual sideways motion. Swapping endpoints traces the same path back.
 export function flightFrame(from, to, progress) {
   const t = Math.max(0, Math.min(1, progress))
-  const glide = t * t * (3 - 2 * t)
+  const glide = t * t * (3 - 2 * t) + (from.slope ?? 0) * t * (1 - t) ** 2
   const dist = from.dist * (to.dist / from.dist) ** glide
   const pan = from.dist > to.dist ? 1 - (1 - glide) * dist / from.dist : glide * dist / to.dist
   return {
@@ -31,4 +31,31 @@ export function flightProgress(flight, now, missing) {
     flight.start = now
   }
   return Math.max(0, (now - flight.start) / flight.duration)
+}
+
+// Move toward the subject in proportion to magnification. The extra .3
+// draws it gently toward screen centre instead of just holding its pixel.
+export function zoomWeight(start, end) {
+  return 1 - Math.exp(-1.3 * Math.abs(Math.log(end / start)))
+}
+
+// Consume the same fraction of the remaining pan as the current frame's
+// zoom. This holds for a single wheel notch and for many trackpad deltas.
+export function zoomPace(start, current, end, fallback) {
+  const total = zoomWeight(start, end)
+  return total < 1e-8 ? fallback : 1 - zoomWeight(start, current) / total
+}
+
+// After crossing a layer, require a quiet gap after the gesture before
+// taking more input in the same direction. Reversals are always deliberate.
+export function wheelTail(direction, inward, gap, flying) {
+  return direction === inward && (flying || gap < 220)
+}
+
+// Match the logarithmic zoom speed already visible at the layer boundary.
+// Limit the tangent so the cubic eases to rest without overshooting.
+export function entrySlope(distance, previousGoal, flight) {
+  const range = Math.log(flight.end.dist / distance)
+  if (Math.abs(range) < 1e-8) return 0
+  return Math.max(0, Math.min(1.5, 2.6 * flight.duration / 1000 * Math.log(previousGoal / distance) / range))
 }

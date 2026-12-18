@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { flightFrame, flightProgress, nearestAngle } from '../companion/space/camera.js'
+import { entrySlope, flightFrame, flightProgress, nearestAngle, wheelTail, zoomPace, zoomWeight } from '../companion/space/camera.js'
 import { orbitSweep } from '../companion/space/world.js'
 
 const levels = [
@@ -60,5 +60,48 @@ test('planet approach and departure keep the same illuminated side', () => {
       const pose = flightFrame({ ...levels[2], yaw }, { ...levels[3], yaw: end }, j / 20)
       assert.ok(Math.cos(yaw) * Math.cos(pose.yaw) >= -1e-12)
     }
+  }
+})
+
+test('off-centre star framing depends on zoom distance, not trackpad event count', () => {
+  for (const count of [1, 10, 100, 500]) {
+    let goal = 100, dist = 100, offset = 0, target = 0
+    for (let i = 0; i < count; i++) {
+      const next = goal * Math.exp(-.6 / count)
+      offset += (20 - offset) * zoomWeight(goal, next)
+      goal = next
+      const before = dist
+      dist *= (goal / dist) ** .08
+      target = offset + (target - offset) * zoomPace(before, dist, goal, .92)
+      close(target, 20 * zoomWeight(100, dist))
+    }
+    close(offset, 20 * (1 - Math.exp(-.78)))
+  }
+  assert.ok(zoomWeight(100, 99.9) < .002)
+})
+
+test('same-direction momentum cannot move the next layer, even after a long flight', () => {
+  for (const inward of [true, false]) {
+    assert.equal(wheelTail(null, inward, 1, false), false)
+    assert.equal(wheelTail(inward, inward, 300, true), true)
+    assert.equal(wheelTail(inward, inward, 30, false), true)
+    assert.equal(wheelTail(inward, inward, 300, false), false)
+    assert.equal(wheelTail(inward, !inward, 5, true), false)
+  }
+})
+
+test('wheel zoom carries its speed through system entry and settles without overshooting', () => {
+  const from = { ...levels[1], dist: 80, duration: 1150, end: levels[2] }
+  from.slope = entrySlope(from.dist, 45, from)
+  const first = flightFrame(from, from.end, .000001)
+  assert.ok(Math.abs(Math.log(first.dist / from.dist) / .000001 / 1.15 - 2.6 * Math.log(45 / 80)) < .0001)
+  for (const slope of [from.slope, 1.5]) {
+    let prev = from.dist
+    for (let i = 1; i <= 100; i++) {
+      const pose = flightFrame({ ...from, slope }, from.end, i / 100)
+      assert.ok(pose.dist < prev)
+      prev = pose.dist
+    }
+    close(prev, from.end.dist)
   }
 })

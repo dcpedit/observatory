@@ -1,6 +1,6 @@
 // The Observatory map as a universe: what is where, what it means, the labels, the console, the live data.
 // What it all looks like is scene.js.
-import { flightFrame, flightProgress, nearestAngle } from './camera.js'
+import { entrySlope, flightFrame, flightProgress, nearestAngle, wheelTail, zoomPace, zoomWeight } from './camera.js'
 import { orbitSweep, worldFor, fractureStrength, callSites, PLANET_R } from './world.js'
 import { frameProjects, overviewPitch, overviewYaw, galaxyFor, galaxyPitch, sessionSites } from './galaxy.js'
 import { CAPTION_AT, finalReply, finaleTime } from './completion.js'
@@ -319,6 +319,7 @@ function watch(id) {
   api('/watch', { appId: id }).then(r => { if (id && focusS && focusS.id === id && (!r || !r.ok)) { watchState = 'missing'; chrome() } })
 }
 function go(lv, ref, shortcut = false) {
+  wheelDir = null
   stopReplay()
   const was = focusS && focusS.id
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -418,29 +419,22 @@ stage.addEventListener('click', e => {
 stage.addEventListener('dblclick', e => { const hit = pick(e.offsetX, e.offsetY); if (hit) enter(hit) })
 // Zooming is how you change layer: far enough in and the next one opens, far enough out and it closes.
 // The camera leans toward the current zoom destination before it opens.
-// One scroll gesture opens (or closes) one layer. A trackpad keeps sending scroll long after the
-// fingers lift; once a gesture has changed layer, the rest of it is dropped, or it would carry the
-// view straight on through the layer it has just framed. That tail only ever dies away, in the same
-// direction. So a pause ends it, and so does anything a tail cannot do: scrolling the other way, or
-// scrolling harder than the event before. Failing all of those it is over within the second, so a
-// hand that simply keeps scrolling is never left waiting.
+// Keep a single trackpad gesture on its original layer, including its momentum.
 // What a click has marked is what zooming in heads for; with nothing marked, it is what the pointer is nearest.
-let wheelAt = 0, wheelSpent = 0, wheelDir = 0, wheelWas = 0
+let wheelAt = 0, wheelDir = null
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform)
 stage.addEventListener('wheel', e => {
   e.preventDefault()
   // On a Mac the page follows your fingers, so pushing them away from you (a positive delta) is what
   // goes in. A pinch arrives as a wheel with ctrl held, and already has the right sign.
   const dy = MAC && !e.ctrlKey ? -e.deltaY : e.deltaY
-  const t = performance.now(), gap = t - wheelAt, was = level, size = Math.abs(dy), inward = dy < 0
+  if (!dy) return
+  const t = performance.now(), gap = t - wheelAt, was = level, inward = dy < 0
   wheelAt = t
-  if (wheelSpent) {
-    const tail = gap < 180 && inward === wheelDir && size <= wheelWas * 1.25 + 1 && t - wheelSpent < 900
-    wheelWas = size
-    if (tail || (cam.flight && gap < 180 && inward === wheelDir)) return
-    wheelSpent = 0
-  }
+  if (wheelTail(wheelDir, inward, gap, !!cam.flight)) return
+  wheelDir = null
   interruptFlight()
+  const previousGoal = cam.tDist
   // the last layer has nothing beneath it: zooming in stops while its calls still fill the view
   // Nor does any layer let the view run far past the point where the next one opens or this one closes:
   // with nothing there to open, the way back would be a long scroll that looks like nothing happening.
@@ -450,8 +444,9 @@ stage.addEventListener('wheel', e => {
   // where the pointer is plays no part: the view goes in on what is marked, or else on the middle of the
   // screen, and what opens is whatever lies nearest the middle
   const at = [W / 2, H / 2], base = anchor()
-  const lean = to => { for (let i = 0; i < 3; i++) cam.off[i] = lerp(cam.off[i], to[i] - base[i], .22) }
-  if (!inward) for (let i = 0; i < 3; i++) cam.off[i] *= .8
+  const weight = zoomWeight(previousGoal, cam.tDist)
+  const lean = to => { for (let i = 0; i < 3; i++) cam.off[i] = lerp(cam.off[i], to[i] - base[i], weight) }
+  if (!inward) lean(base)
   if (level === 0) {
     const c = aim('cluster') || nearest(clusters.filter(c => c.scr), at)
     if (inward && c) { lean(c.center); if (cam.tDist < c.radius * 4 + 40) go(1, c) }
@@ -461,10 +456,18 @@ stage.addEventListener('wheel', e => {
     else if (!inward && cam.tDist > focusC.radius * 4.6 + 60) go(0)
   } else if (level === 2) {
     const p = aim('prompt') || nearest(prompts.filter(p => p.scr), at)
-    if (inward && p) { lean(p.pos); if (cam.tDist < 2.2) go(3, p) }
+    // A system zoom stays star-centred until a planet is explicitly
+    // selected or the gesture crosses the surface entry threshold.
+    if (inward && p) {
+      if (focus === p) lean(p.pos)
+      if (cam.tDist < 2.2) go(3, p)
+    }
     else if (!inward && cam.tDist > 16) go(1, focusC)
   } else if (!inward && cam.tDist > ORBIT_DIST * 1.7) go(2, focusS)
-  if (level !== was) { wheelSpent = t; wheelDir = inward; wheelWas = size }
+  if (level !== was) {
+    wheelDir = inward
+    cam.flight.slope = entrySlope(cam.dist, previousGoal, cam.flight)
+  }
 }, { passive: false })
 addEventListener('keydown', e => {
   if (e.key === 'Escape' && replay && !selected) { stopReplay(); return }
@@ -586,7 +589,7 @@ function frame(now) {
     cam.pitch = lerp(cam.pitch, cam.tPitch, turn)
     const wasDist = cam.dist
     cam.dist = Math.exp(lerp(Math.log(cam.dist), Math.log(cam.tDist), k))
-    const pace = (1 - k) * Math.min(1, cam.dist / wasDist)
+    const pace = zoomPace(wasDist, cam.dist, cam.tDist, 1 - k)
     // After arrival, follow the anchor exactly while it drifts or orbits.
     for (let i = 0; i < 3; i++) {
       if (held && held === cam.held) cam.target[i] += base[i] - cam.heldAt[i]
