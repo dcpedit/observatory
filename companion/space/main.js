@@ -1,5 +1,6 @@
 // The Observatory map as a universe: what is where, what it means, the labels, the console, the live data.
 // What it all looks like is scene.js.
+import { flightFrame, flightProgress, nearestAngle } from './camera.js'
 import { orbitSweep, worldFor, fractureStrength, callSites, PLANET_R } from './world.js'
 import { frameProjects, overviewPitch, overviewYaw, galaxyFor, galaxyPitch, sessionSites } from './galaxy.js'
 import { CAPTION_AT, finalReply, finaleTime } from './completion.js'
@@ -317,16 +318,29 @@ function watch(id) {
   watchState = id ? 'loading' : 'idle'
   api('/watch', { appId: id }).then(r => { if (id && focusS && focusS.id === id && (!r || !r.ok)) { watchState = 'missing'; chrome() } })
 }
-function go(lv, ref) {
+function go(lv, ref, shortcut = false) {
   stopReplay()
   const was = focusS && focusS.id
-  if (lv !== 2 || ref.id !== jump) jump = null // any other move calls off a jump that is under way
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
+  const entering = lv === 3 && level !== 3
+  const leaving = lv === 2 && level === 3 && focusS === ref
+  const globe = entering ? ref : leaving ? focusP : null
+  // Start at the displayed pose, even when reversing an unfinished flight.
+  cam.tYaw = cam.yaw
   if (lv === 1) cam.tPitch = galaxyPitch(ref, cam.tYaw)
   else if (lv !== level) cam.tPitch = [overviewPitch, 0, .72, .34][lv]
-  // Ease into a low orbit, with a short lateral sweep on the way in.
-  const flightPlanet = lv === 3 && level !== 3 ? ref : lv === 2 && level === 3 ? focusP : null
-  cam.flight = flightPlanet && !matchMedia('(prefers-reduced-motion: reduce)').matches
-    ? { start: performance.now(), depth: deep, sweep: orbitSweep(flightPlanet, cam.yaw), yaw: cam.yaw, pitch: cam.pitch, dist: cam.dist } : null
+  if (entering) {
+    ref.approach = { yaw: cam.yaw, pitch: cam.pitch, globe: ref.yaw ?? 0 }
+    if (!reduced) cam.tYaw -= .28 * orbitSweep(ref, cam.yaw)
+  } else if (leaving && globe?.approach) {
+    cam.tYaw = globe.approach.yaw
+    cam.tPitch = globe.approach.pitch
+  }
+  cam.flight = {
+    waitFor: shortcut ? ref.id : null, start: performance.now(), depth: deep, target: cam.target.slice(),
+    yaw: cam.yaw, pitch: cam.pitch, dist: cam.dist,
+    duration: reduced ? 350 : entering ? 1450 : leaving ? 950 : 1150,
+  }
   // Keep the departing network alive while the destination takes over input.
   if (lv === 2 && focusP && ref === focusS) {
     cam.departing = { planet: focusP, calls: chain }
@@ -343,20 +357,29 @@ function go(lv, ref) {
     for (const t of tasks.values()) if (t.prompt === ref.id) t.rel = null
     buildChain(true)
     // Start at the orientation visible in the solar system, on the nearest lap.
-    const delta = (ref.yaw ?? 0) - ref.yawTo
-    ref.yaw = ref.yawTo + Math.atan2(Math.sin(delta), Math.cos(delta))
+    ref.yaw = nearestAngle(ref.yaw ?? 0, ref.yawTo)
   }
+  if (globe && !reduced) {
+    cam.flight.globe = globe.yaw ?? 0
+    cam.flight.turn = entering ? globe.yawTo : nearestAngle(globe.approach?.globe ?? cam.flight.globe, cam.flight.globe)
+    if (leaving) globe.yawTo = cam.flight.turn
+  }
+  cam.flight.end = { dist: cam.tDist, yaw: cam.tYaw, pitch: cam.tPitch }
   const now = focusS && focusS.id
   if (now !== was) watch(now || null)
   chrome()
 }
 // Straight to where a session is working, from anywhere on the map: into the session, and on into
 // its newest prompt as soon as its prompts are known. The view flies there in one move.
-let jump = null
 function jumpTo(n) {
-  if (focusS === n && prompts.length) { jump = null; return go(3, prompts[prompts.length - 1]) }
-  jump = n.id
-  go(2, n)
+  if (focusS === n && prompts.length) return go(3, prompts.at(-1))
+  go(2, n, focusS !== n || watchState === 'loading')
+}
+function interruptFlight() {
+  if (!cam.flight) return
+  cam.flight = null
+  cam.tYaw = cam.yaw
+  cam.tPitch = cam.pitch
 }
 const up = () => (level === 3 ? go(2, focusS) : level === 2 ? go(1, focusC) : level === 1 ? go(0) : undefined)
 
@@ -367,6 +390,9 @@ stage.addEventListener('pointermove', e => {
   mouse = [e.offsetX, e.offsetY]
   if (!drag) return
   const dx = e.clientX - drag.x, dy = e.clientY - drag.y; moved += Math.abs(dx) + Math.abs(dy); drag = { x: e.clientX, y: e.clientY }
+  if (!dx && !dy) return
+  if (focusP) focusP.approach = null
+  interruptFlight()
   cam.tYaw -= dx * .006; cam.tPitch = Math.max(-1.4, Math.min(1.4, cam.tPitch + dy * .005))
 })
 stage.addEventListener('pointerleave', () => { mouse = null })
@@ -391,7 +417,7 @@ stage.addEventListener('click', e => {
 })
 stage.addEventListener('dblclick', e => { const hit = pick(e.offsetX, e.offsetY); if (hit) enter(hit) })
 // Zooming is how you change layer: far enough in and the next one opens, far enough out and it closes.
-// Zooming in leans the view toward what is under the pointer, so that is what opens.
+// The camera leans toward the current zoom destination before it opens.
 // One scroll gesture opens (or closes) one layer. A trackpad keeps sending scroll long after the
 // fingers lift; once a gesture has changed layer, the rest of it is dropped, or it would carry the
 // view straight on through the layer it has just framed. That tail only ever dies away, in the same
@@ -411,9 +437,10 @@ stage.addEventListener('wheel', e => {
   if (wheelSpent) {
     const tail = gap < 180 && inward === wheelDir && size <= wheelWas * 1.25 + 1 && t - wheelSpent < 900
     wheelWas = size
-    if (tail) return
+    if (tail || (cam.flight && gap < 180 && inward === wheelDir)) return
     wheelSpent = 0
   }
+  interruptFlight()
   // the last layer has nothing beneath it: zooming in stops while its calls still fill the view
   // Nor does any layer let the view run far past the point where the next one opens or this one closes:
   // with nothing there to open, the way back would be a long scroll that looks like nothing happening.
@@ -510,14 +537,14 @@ function frame(now) {
   // a machine that cannot keep up draws fewer pixels instead of fewer frames
   slowFrames = raw > .034 && raw < .5 ? slowFrames + 1 : Math.max(0, slowFrames - 2)
   if (slowFrames > 90 && quality > 1) { quality = Math.max(1, quality - .5); slowFrames = 0; resize() }
-  if (!drag && level === 0) cam.tYaw += dt * .009 * Math.cos(now * .00009) // only the overview drifts: inside a project the labels hold still
+  if (!drag && !cam.flight && level === 0) cam.tYaw += dt * .009 * Math.cos(now * .00009) // only the overview drifts: inside a project the labels hold still
   const time = now / 1000, ease = 1 - Math.exp(-dt * 7)
   stepReplay(now)
   const flight = cam.flight
-  const progress = flight ? Math.max(0, Math.min(1, (now - flight.start) / (level === 3 ? 1450 : 950))) : 1
-  const glide = progress * progress * (3 - 2 * progress)
-  deep = lerp(flight ? flight.depth : deep, level === 3 ? 1 : 0, flight ? glide : 1 - Math.exp(-dt * 3.5))
-  if (flight && progress === 1) cam.flight = null
+  const progress = flight ? flightProgress(flight, now, watchState === 'missing') : 1
+  const pose = flight && flightFrame(flight, flight.end, progress)
+  deep = lerp(flight ? flight.depth : deep, level === 3 ? 1 : 0, pose ? pose.glide : 1 - Math.exp(-dt * 3.5))
+  if (flight && progress >= 1) cam.flight = null
   if (focusS !== sunOf) { sunOf = focusS; sunAmt = 0 }
   sunAmt = lerp(sunAmt, level >= 2 ? 1 : 0, 1 - Math.exp(-dt * 3))
 
@@ -537,7 +564,9 @@ function frame(now) {
   if (planet) {
     // the globe turns to keep the newest light facing you; everything on and round it turns with it
     const yaw = replay ? replay.yaw : planet.yawTo
-    planet.yaw = lerp(planet.yaw, yaw, 1 - Math.exp(-dt * (replay ? 7 : 2)))
+    planet.yaw = !replay && flight?.globe != null
+      ? lerp(flight.globe, flight.turn, pose.glide)
+      : lerp(planet.yaw, yaw, 1 - Math.exp(-dt * (replay ? 7 : 2)))
     const spin = v => rotY(planet.yaw, v).map(x => x * scale)
     for (const t of calls) stepBody(t, dt, planet.pos, spin)
   }
@@ -545,32 +574,27 @@ function frame(now) {
   // the camera stays with what is in focus, wherever that has moved to; distance eases by ratio, so
   // a dive from the whole map down to one prompt takes the same time as a small step
   const k = 1 - Math.exp(-dt * 2.6), base = anchor()
-  cam.yaw = lerp(cam.yaw, cam.tYaw, 1 - Math.exp(-dt * 5)); cam.pitch = lerp(cam.pitch, cam.tPitch, 1 - Math.exp(-dt * 5))
-  const wasDist = cam.dist
-  cam.dist = Math.exp(lerp(Math.log(cam.dist), Math.log(cam.tDist), k))
-  if (flight) {
-    const sweep = Math.sin(glide * Math.PI) * (level === 3 ? 1 : .55)
-    cam.yaw = lerp(flight.yaw, cam.tYaw, glide) - flight.sweep * sweep
-    cam.pitch = lerp(flight.pitch, cam.tPitch, glide) + .09 * sweep
-    cam.dist = Math.exp(lerp(Math.log(flight.dist), Math.log(cam.tDist), glide))
-  }
-  // The pan closes at least as fast as the zoom does. Otherwise a deep zoom magnifies whatever distance
-  // is still left to travel, and the thing being zoomed into swings off the screen before it comes back.
-  let pace = (1 - k) * Math.min(1, cam.dist / wasDist)
-  if (flight) {
-    // On departure, pull away from the globe before panning to the star.
-    // Apply only this frame's share of the remaining pan, independent of frame rate.
-    const remaining = level === 2 ? 1 - smooth((progress - .28) / .72) : (1 - glide) ** 2
-    pace = remaining / Math.max(.000001, flight.remaining ?? 1) * Math.min(1, cam.dist / wasDist)
-    flight.remaining = remaining
-  }
-  // What the view is held to can itself be carried somewhere: a session moves when its project's
-  // sessions are reordered, a planet creeps along its orbit. The view is carried with it, exactly, so
-  // what you are looking at stays put on screen while the layers above rearrange themselves.
   const held = level === 0 ? null : level === 1 ? focusC.project.path : level === 2 ? focusS : focusP
-  if (held && held === cam.held) for (let i = 0; i < 3; i++) cam.target[i] += base[i] - cam.heldAt[i]
+  if (pose) {
+    cam.yaw = pose.yaw
+    cam.pitch = pose.pitch
+    cam.dist = pose.dist
+    for (let i = 0; i < 3; i++) cam.target[i] = lerp(flight.target[i], base[i], pose.pan)
+  } else {
+    const turn = 1 - Math.exp(-dt * 5)
+    cam.yaw = lerp(cam.yaw, cam.tYaw, turn)
+    cam.pitch = lerp(cam.pitch, cam.tPitch, turn)
+    const wasDist = cam.dist
+    cam.dist = Math.exp(lerp(Math.log(cam.dist), Math.log(cam.tDist), k))
+    const pace = (1 - k) * Math.min(1, cam.dist / wasDist)
+    // After arrival, follow the anchor exactly while it drifts or orbits.
+    for (let i = 0; i < 3; i++) {
+      if (held && held === cam.held) cam.target[i] += base[i] - cam.heldAt[i]
+      const goal = base[i] + cam.off[i]
+      cam.target[i] = goal + (cam.target[i] - goal) * pace
+    }
+  }
   cam.held = held; cam.heldAt = base.slice()
-  for (let i = 0; i < 3; i++) { const goal = base[i] + cam.off[i]; cam.target[i] = goal + (cam.target[i] - goal) * pace }
   const eye = [cam.target[0] + cam.dist * Math.cos(cam.pitch) * Math.sin(cam.yaw), cam.target[1] + cam.dist * Math.sin(cam.pitch), cam.target[2] + cam.dist * Math.cos(cam.pitch) * Math.cos(cam.yaw)]
   VP = scene.look(eye, cam.target, Math.max(.005, cam.dist * .02), 6000)
   const pxScale = H * scene.ratio / (2 * Math.tan(FOV / 2)), cssPx = pxScale / scene.ratio // device and css pixels per world unit, one unit away
@@ -1289,8 +1313,23 @@ function onTasks(d) {
   tasks = new Map(d.items.map(t => { const old = had.get(t.id); return [t.id, old ? Object.assign(old, t) : t] }))
   prompts = (d.prompts || []).map(p => keep.get(p.id) ? Object.assign(keep.get(p.id), p) : body({ type: 'prompt', ...p }))
   layoutPrompts(); recount('all'); watchState = 'ready'
-  // on the way to a session's active prompt: its prompts have just arrived, so carry on into the newest
-  if (jump === focusS.id) { jump = null; if (prompts.length && level === 2) { for (const p of prompts) stepBody(p, 0, focusS.pos); return go(3, prompts[prompts.length - 1]) } }
+  if (cam.flight?.waitFor === focusS.id) {
+    cam.flight.waitFor = null
+    cam.flight.start = performance.now()
+    if (prompts.length) {
+      // Historical prompts already have orbits. Starting their springs at
+      // the star would pull the camera off course even with a single flight.
+      for (const p of prompts) {
+        p.rel = p.home.slice()
+        stepBody(p, 0, focusS.pos)
+      }
+      const destination = prompts.at(-1)
+      go(3, destination)
+      // A direct jump skipped the system, so back out to its normal pitch.
+      destination.approach.pitch = .72
+      return
+    }
+  }
   for (const p of prompts) if (!keep.has(p.id)) p.wait = Math.min(1.2, p.k * .018)
   if (level === 3) { focusP = prompts.find(p => p.id === focusP.id) || null; if (focusP) buildChain(false); else return go(2, focusS) }
   chrome()
