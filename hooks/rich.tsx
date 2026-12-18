@@ -491,9 +491,12 @@ export function drawRich(els: Elements['desktop'], v: View, act: Actions) {
               </Text>
             </Box>
             <Svg source={meter(p.sessions.length / most)} alt={count} width={55} height={6} />
-            <Text size="caption" mono tabular color={C.faint}>
-              {p.lastAt ? ago(v.now - p.lastAt) : 'new'}
-            </Text>
+            {/* A fixed column for the age, so "4m" and "30d" leave every meter starting at the same place. */}
+            <Box flexDirection="row" justifyContent="flex-end" width={4} flexShrink={0}>
+              <Text size="caption" mono tabular color={C.faint}>
+                {p.lastAt ? ago(v.now - p.lastAt) : 'new'}
+              </Text>
+            </Box>
             {icon(chevron(open, 12), open ? 'open' : 'closed', 12)}
           </Box>
         </Button>

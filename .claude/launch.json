@@ -2,7 +2,7 @@
   "version": "0.0.1",
   "configurations": [
     {
-      "name": "session-map-demo",
+      "name": "observatory-demo",
       "runtimeExecutable": "node",
       "runtimeArgs": ["companion/server.mjs", "--demo", "--port", "47616"],
       "port": 47616

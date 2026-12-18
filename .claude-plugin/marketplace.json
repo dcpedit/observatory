@@ -1,0 +1,6 @@
+{
+  "name": "observatory",
+  "description": "Observatory, a Claude Code mod: a pane of your projects and sessions, and a live 3D map of what they do.",
+  "owner": { "name": "dcpedit" },
+  "plugins": [{ "name": "observatory", "source": "./" }]
+}

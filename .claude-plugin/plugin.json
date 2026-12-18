@@ -2,6 +2,9 @@
   "name": "observatory",
   "version": "0.1.0",
   "description": "Observatory: a pane of your projects and sessions beside the chat, and a live 3D map of everything they do.",
+  "author": { "name": "dcpedit" },
   "license": "MIT",
+  "icon": "./assets/observatory/observatory-512.png",
+  "network": { "hosts": ["127.0.0.1"] },
   "types": "./types/index.d.ts"
 }

@@ -2,7 +2,7 @@
 // grouping sessions into projects. No `$` here, so tests can call them directly.
 //
 // lastTurn / lastRunAt / statusOf are adapted from sessions-panel-mod
-// (https://github.com/wendyyyanto/sessions-panel-mod, MIT).
+// (https://github.com/wendyyyanto/sessions-panel-mod, MIT, Copyright (c) 2026 wendyyyanto).
 
 import type { Project, Session, SessionStatus } from '../types'
 

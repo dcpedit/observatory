@@ -9,18 +9,43 @@ A Claude Code mod with two parts:
 
 Built for the Claude desktop app on macOS. The pane also draws in the terminal; the map needs a desktop.
 
+![The universe: every project as a galaxy](assets/screenshots/1-universe.jpg)
+
+| | |
+| --- | --- |
+| ![A galaxy: one project's sessions as stars](assets/screenshots/2-galaxy.jpg) | ![A solar system: one session's prompts as planets](assets/screenshots/3-solar-system.jpg) |
+| ![A planet: a finished prompt, with agent auroras](assets/screenshots/4-planet.jpg) | ![The surface: calls as city lights](assets/screenshots/5-surface.jpg) |
+
+The screenshots show demo mode's made-up projects.
+
 ## Requirements
 
 - macOS with the Claude desktop app (session records are read from its data folder)
 - Node.js, for the map's companion server
 - Google Chrome is optional: with it the map opens in a window of its own, without it in a browser tab
 
-## Loading the mod
+## Installing
 
-Point Claude Code at this folder:
+At the prompt of a terminal session:
+
+```
+/plugin install observatory --marketplace dcpedit/observatory
+```
+
+Answer `y` to add the marketplace, then pick a scope. From a shell:
 
 ```bash
-claude --plugin-dir /path/to/claude-mod
+claude plugin install observatory --marketplace dcpedit/observatory
+```
+
+In the desktop app, where `/plugin` does not run: click + next to the prompt box, then Plugins, Add marketplace with `dcpedit/observatory`, then Add plugin.
+
+### Running from a clone
+
+To work on the mod, point Claude Code at your clone:
+
+```bash
+claude --plugin-dir /path/to/observatory
 ```
 
 Or name the folder in `CLAUDE_CODE_PLUGIN_DIRS`.
@@ -28,6 +53,8 @@ Or name the folder in `CLAUDE_CODE_PLUGIN_DIRS`.
 The mod used to be called project-hub. On its first start as Observatory it copies what project-hub kept (pinned folders, what you have read, where new folders go) into its own store.
 
 ## Observatory pane
+
+<img src="assets/screenshots/pane.png" width="420" alt="The Observatory pane in demo mode: running and waiting sessions under Recent, and projects with session meters">
 
 Opens with the session. `/observatory`, or the Observatory button above the message box, shows or hides it. In the desktop app it is drawn in the map's console style: a night background, mono type, status tabs and numbered panels.
 
@@ -214,7 +241,10 @@ video/record.mjs             records the demo video; video/storyboard.mjs is its
 tests/pane.test.tsx          pane tests
 tests/*.test.mjs             map tests (node --test)
 assets/observatory/          the logo: full colour, mono, PNG sizes
+assets/screenshots/          the README's pictures, frames from the demo video
 ```
+
+The type-check needs `.claude-plugin/types/`, which is not in the repository. Claude Code writes it the first time it loads the mod from this folder (`claude --plugin-dir`), so do that once before running `tsc`.
 
 ```bash
 npx -p typescript tsc -p . --noEmit
@@ -237,11 +267,11 @@ Known issues:
 - The pane tests need Claude Code 2.1.347 or later. Older test kits refuse a `Box` inside a `Button` on the desktop surface, which the pane uses throughout.
 - `claude plugin validate` warns that `timeoutMs` is not a fetch option, though the project's own type-check accepts it.
 
-`.claude/launch.json` holds a preview configuration that runs the demo server on port 47616.
+`.claude/launch.json` holds a preview configuration, `observatory-demo`, that runs the demo server on port 47616.
 
 ## Credits
 
-The transcript status logic in `hooks/data.ts` is adapted from [sessions-panel-mod](https://github.com/wendyyyanto/sessions-panel-mod) (MIT).
+The transcript status logic in `hooks/data.ts` is adapted from [sessions-panel-mod](https://github.com/wendyyyanto/sessions-panel-mod) (MIT, Copyright (c) 2026 wendyyyanto).
 
 The map is drawn with [three.js](https://threejs.org) (MIT); its licence is in `companion/vendor/three/LICENSE`.
 
