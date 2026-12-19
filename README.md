@@ -7,7 +7,7 @@ A Claude Code mod with two parts:
 - **Observatory pane.** A panel beside the chat that lists your projects and their sessions, shows which are running or waiting on you, and opens or starts sessions.
 - **Observatory map.** A separate window that draws every project, session, prompt and tool call as a live 3D map you zoom through.
 
-Built for the Claude desktop app on macOS. The pane also draws in the terminal; the map needs a desktop.
+Built for the Claude desktop app on macOS and Windows. The pane also draws in the terminal; the map needs a desktop.
 
 [![Watch the Observatory showcase video](assets/screenshots/video-poster.jpg)](https://github.com/user-attachments/assets/c8e59c37-aa55-404b-acbd-b9e425e8cb42)
 *Click the image to watch the 48-second showcase video.*
@@ -23,9 +23,11 @@ The screenshots show demo mode's made-up projects.
 
 ## Requirements
 
-- macOS with the Claude desktop app (session records are read from its data folder)
+- macOS or Windows, with the Claude desktop app (session records are read from its data folder)
 - Node.js, for the map's companion server
-- Google Chrome is optional: with it the map opens in a window of its own, without it in a browser tab
+- A browser for the map. With Google Chrome it opens in a window of its own; on Windows, Microsoft Edge does the same when Chrome is not installed. Without either it opens in a browser tab
+
+Linux is untested. The code knows where things usually are there (`~/.config/Claude`, `xdg-open`, `zenity` for the folder picker), so it may work; reports and fixes are welcome.
 
 ## Installing
 
@@ -51,7 +53,15 @@ To work on the mod, point Claude Code at your clone:
 claude --plugin-dir /path/to/observatory
 ```
 
-Or name the folder in `CLAUDE_CODE_PLUGIN_DIRS`.
+On Windows the path is spelled the Windows way, for example `claude --plugin-dir C:\Users\you\observatory`.
+
+Or name the folder in `CLAUDE_CODE_PLUGIN_DIRS`. That is also how the desktop app loads a clone, since it takes no command-line options. On Windows, set it for your account:
+
+```
+setx CLAUDE_CODE_PLUGIN_DIRS "C:\Users\you\observatory"
+```
+
+Then quit Claude from its tray icon (closing the window leaves it running) and open it again. The pane opens with the next session. To stop loading the clone, delete the variable under Settings, System, About, Advanced system settings, Environment Variables, and restart Claude.
 
 The mod used to be called project-hub. On its first start as Observatory it copies what project-hub kept (pinned folders, what you have read, where new folders go) into its own store.
 
@@ -144,11 +154,26 @@ A mod's pane can only draw the elements Claude Code provides, with no canvas, wh
 
 Everything. The server listens on `127.0.0.1` only.
 
-- Every write to the server needs a token. The server writes it to `~/.claude/observatory/server.json` (readable only by you); the mod reads it from disk and the page has it inlined.
+- Every write to the server needs a token. The server writes it to `~/.claude/observatory/server.json` (yours alone to read); the mod reads it from disk and the page has it inlined.
 - The server rejects requests whose `Host` is not its own, so a web page cannot reach it by pointing its own name at your machine.
 - The mod sends session titles, project paths, status and tool names. It never sends prompt text.
 - Transcripts are read by the server directly, so prompt text, tool inputs and the first lines of tool output appear in the map window.
 - The window can ask for two things: open a session, or start a new one in a project the mod reported. Session ids and project paths are checked before a link is opened.
+- On Windows, where file modes mean nothing, `server.json` is kept from other accounts by being in your profile folder.
+
+### macOS and Windows
+
+The two systems differ in a handful of places, all spelled in `companion/platform.mjs` and used by both the mod and the server:
+
+| | macOS | Windows |
+| --- | --- | --- |
+| The desktop app's records | `~/Library/Application Support/Claude` | `%LOCALAPPDATA%\Claude-Data\<package>`, or `%APPDATA%\Claude` for older installs |
+| Opening a session or a page | `open` | `rundll32 url.dll,FileProtocolHandler` |
+| The map's own window | Chrome | Chrome, else Edge |
+| The folder picker | `osascript` | Windows PowerShell's folder dialog |
+| Paths | `/Users/you/project` | `C:\Users\you\project`; either slash, any case |
+
+A path is read by its own spelling, so nothing has to ask which system it is on. Adding a system means adding a branch to each function in that file, and a row to its tests in `tests/platform.test.mjs`.
 
 ### Limits
 
@@ -180,11 +205,11 @@ node companion/server.mjs --demo --port 47616 --open
 
 Use a port other than 47615 so it does not clash with your real map. A demo server writes no `server.json`, so the mod never finds or pushes to it, and opening or starting a session from it does nothing. In the window's console, `window.__map` exposes `go`, `jumpTo` and `state()` for moving between layers and inspecting what is drawn.
 
-Server options: `--port <n>` (or `OBSERVATORY_PORT`), `--data <dir>` for where `server.json` goes, `--demo`, `--open`.
+Server options: `--port <n>` (or `OBSERVATORY_PORT`), `--data <dir>` for where `server.json` goes, `--demo`, `--open`, and `--detach` to start it in the background and return (how the mod starts it).
 
 ### What the seed shows
 
-28 projects under `~/Developer`, `~/work` and `~/sandbox`, all in a made-up home folder. More than 25, so the pane shows **Show all 28 projects**. Most have only quiet history, spread from minutes to months old, so the universe has busy galaxies in the middle and idle ones further out. `new-idea` is pinned with no sessions yet.
+28 projects under `~/Developer`, `~/work` and `~/sandbox`, all in a made-up home folder (spelled the macOS way on every system). More than 25, so the pane shows **Show all 28 projects**. Most have only quiet history, spread from minutes to months old, so the universe has busy galaxies in the middle and idle ones further out. `new-idea` is pinned with no sessions yet.
 
 A few sessions are seeded to show particular features:
 
@@ -205,7 +230,7 @@ atlas-api has 24 sessions, so expanding it shows **Show more**. Every other sess
 
 To change what a demo shows, edit `companion/demo-seed.mjs`. Each featured session takes `title`, `status` (`running`, `waiting` or `done`), `ago` (minutes), `profile`, and optionally `current` or `read`. The profiles are `DEMO_PROFILES` in `companion/server.mjs`.
 
-For README screenshots: turn on `/observatory demo`, run the demo map, then press Cmd+Shift+4 and drag around just the pane or the map window.
+For README screenshots: turn on `/observatory demo`, run the demo map, then press Cmd+Shift+4 (Win+Shift+S on Windows) and drag around just the pane or the map window.
 
 ### The demo video
 
@@ -213,7 +238,7 @@ For README screenshots: turn on `/observatory demo`, run the demo map, then pres
 node video/record.mjs
 ```
 
-Records a scripted tour of the demo map to `video/out/observatory-demo.mp4`. It needs Chrome and `ffmpeg`. The tour is a list of scenes in `video/storyboard.mjs`; see [video/README.md](video/README.md) for how to change it.
+Records a scripted tour of the demo map to `video/out/observatory-demo.mp4`. It needs Chrome (or Edge on Windows; `CHROME_PATH` names another) and `ffmpeg`. It has only been run on macOS. The tour is a list of scenes in `video/storyboard.mjs`; see [video/README.md](video/README.md) for how to change it.
 
 ## Development
 
@@ -224,9 +249,11 @@ hooks/rich.tsx               the pane as the desktop app draws it, in the map's 
 hooks/logo.ts                the Observatory mark, generated from assets/observatory
 hooks/demo.ts                the pane's side of demo mode
 hooks/data.ts                parsing session records and transcripts (no engine calls)
+hooks/host.ts                the system's own commands: opening links, the folder picker, finding node
 hooks/companion.ts           starting the map server and pushing to it
 types/index.d.ts             the contract for what the mod keeps in state
 companion/server.mjs         the map's server
+companion/platform.mjs       what differs between macOS and Windows: paths, data folders, commands
 companion/space.html         the map window
 companion/demo-seed.mjs      the made-up projects demo mode shows, in pane and map
 companion/demo.mjs           expands the seed into projects and sessions, for both sides
@@ -262,12 +289,14 @@ claude plugin test .
 ```
 
 ```bash
-node --test tests/*.mjs
+node --test "tests/*.mjs"
 ```
+
+The quotes let Node expand the pattern itself, so the same line works in PowerShell, cmd and a POSIX shell (Node 21 or later).
 
 Known issues:
 
-- The pane tests need Claude Code 2.1.347 or later. Older test kits refuse a `Box` inside a `Button` on the desktop surface, which the pane uses throughout.
+- The pane tests need Claude Code 2.1.347 or later. Older test kits refuse a `Box` inside a `Button` on the desktop surface, which the pane uses throughout. The desktop app draws the pane with the Claude Code it carries, so an app that carries an older one skips the pane for the same reason: update the app.
 - `claude plugin validate` warns that `timeoutMs` is not a fetch option, though the project's own type-check accepts it.
 
 `.claude/launch.json` holds a preview configuration, `observatory-demo`, that runs the demo server on port 47616.

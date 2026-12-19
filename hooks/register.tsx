@@ -5,6 +5,7 @@ import {
   ago,
   buildProjects,
   finishedOf,
+  folderLabel,
   isAppSessionId,
   isUnread,
   lastRunAt,
@@ -15,13 +16,15 @@ import {
   projectName,
   runningOf,
   statusOf,
-  tildify,
   transcriptDir,
   validFolderName,
   FINISHED_WINDOW_MS,
 } from './data'
 import type { Kind, Live, Record_ } from './data'
 import { openMap, pushEvent, pushState } from './companion'
+import { appRoots, chooseFolder as pickFolder, makeFolder, openUrl as openLink, readHost } from './host'
+import type { Host } from './host'
+import { isWindowsPath, joinPath } from '../companion/platform.mjs'
 import { demoProjects, demoReadIds, isDemoId } from './demo'
 import { drawGlance, drawRich } from './rich'
 import { logoTile } from './logo'
@@ -57,6 +60,8 @@ const K_PARENT = 'lastParent'
 // caches; a reload starts them over, which only costs one full scan
 const recCache = new Map<string, { mtimeMs: number; rec?: Record_ }>()
 const tailCache = new Map<string, { size: number; mtimeMs: number; kind: Kind; ranAt?: number }>()
+// which system this is and where its folders are; read once at session.start
+let host: Host = { platform: 'darwin', home: '' }
 let home = ''
 let since = 0
 let scanning = false
@@ -64,8 +69,6 @@ let drawnAt = 0
 let drawnLook = ''
 // this session's own id in the app, for the map's live pings
 let currentId: string | undefined
-
-const appRoot = () => `${home}/Library/Application Support/Claude`
 
 // Demo sessions all count as recent, whatever this person cleared before.
 const sinceOf = async ($: EngineInterface) => ((await read($, demo)) ? 0 : since)
@@ -82,41 +85,45 @@ async function asStringList(v: unknown): Promise<string[]> {
 }
 
 async function scanRecords($: EngineInterface): Promise<Record_[]> {
-  const root = `${appRoot()}/claude-code-sessions`
-  const out: Record_[] = []
-  for (const account of await $.fs.list(root).catch(() => [])) {
-    if (account.kind !== 'dir') continue
-    for (const org of await $.fs.list(`${root}/${account.name}`).catch(() => [])) {
-      if (org.kind !== 'dir') continue
-      for (const file of await $.fs.list(`${root}/${account.name}/${org.name}`).catch(() => [])) {
-        if (!file.name.startsWith('local_') || !file.name.endsWith('.json')) continue
-        const path = `${root}/${account.name}/${org.name}/${file.name}`
-        let hit = recCache.get(path)
-        if (hit?.mtimeMs !== file.mtimeMs) {
-          const rec = await $.fs.read(path).then(parseRecord).catch(() => undefined)
-          hit = { mtimeMs: file.mtimeMs, rec }
-          recCache.set(path, hit)
+  // More than one folder only where an older install left its records behind: the newer wins.
+  const byId = new Map<string, Record_>()
+  for (const appRoot of await appRoots($, host)) {
+    const root = `${appRoot}/claude-code-sessions`
+    for (const account of await $.fs.list(root).catch(() => [])) {
+      if (account.kind !== 'dir') continue
+      for (const org of await $.fs.list(`${root}/${account.name}`).catch(() => [])) {
+        if (org.kind !== 'dir') continue
+        for (const file of await $.fs.list(`${root}/${account.name}/${org.name}`).catch(() => [])) {
+          if (!file.name.startsWith('local_') || !file.name.endsWith('.json')) continue
+          const path = `${root}/${account.name}/${org.name}/${file.name}`
+          let hit = recCache.get(path)
+          if (hit?.mtimeMs !== file.mtimeMs) {
+            const rec = await $.fs.read(path).then(parseRecord).catch(() => undefined)
+            hit = { mtimeMs: file.mtimeMs, rec }
+            recCache.set(path, hit)
+          }
+          const had = hit.rec && byId.get(hit.rec.appId)
+          if (hit.rec && (!had || hit.rec.activeAt > had.activeAt)) byId.set(hit.rec.appId, hit.rec)
         }
-        if (hit.rec) out.push(hit.rec)
       }
     }
   }
-  return out
+  return [...byId.values()]
 }
 
 // Folders saved as environments in the desktop app's new-session picker.
 async function presetFolders($: EngineInterface): Promise<string[]> {
-  const text = await $.fs.read(`${appRoot()}/ccd-session-presets.json`).catch(() => undefined)
-  if (typeof text !== 'string') return []
-  try {
-    const d = JSON.parse(text)
-    const out: string[] = []
-    for (const acct of Object.values(d?.byAccount ?? {}) as any[])
-      for (const p of acct?.presets ?? []) if (p?.target?.kind === 'local' && typeof p.target.cwd === 'string') out.push(p.target.cwd)
-    return out
-  } catch {
-    return []
+  const out: string[] = []
+  for (const appRoot of await appRoots($, host)) {
+    const text = await $.fs.read(`${appRoot}/ccd-session-presets.json`).catch(() => undefined)
+    if (typeof text !== 'string') continue
+    try {
+      const d = JSON.parse(text)
+      for (const acct of Object.values(d?.byAccount ?? {}) as any[])
+        for (const p of acct?.presets ?? []) if (p?.target?.kind === 'local' && typeof p.target.cwd === 'string') out.push(p.target.cwd)
+    } catch {}
   }
+  return out
 }
 
 // Running / waiting / done for the sessions active lately, from the end of their transcript.
@@ -198,8 +205,7 @@ async function refresh($: EngineInterface) {
 }
 
 async function openUrl($: EngineInterface, url: string, fail: string) {
-  const done = await $.process.run(['open', url], { timeoutMs: 10_000 }).catch(() => undefined)
-  if (!done || done.exitCode !== 0) $.ui.toast(fail)
+  if (!(await openLink($, host, url))) $.ui.toast(fail)
 }
 
 async function markSeen($: EngineInterface, list: Session[]) {
@@ -236,16 +242,10 @@ async function newSession($: EngineInterface, folder: string) {
   await openUrl($, `claude://code/new?folder=${encodeURIComponent(folder)}`, 'Could not start a session there')
 }
 
-// The macOS folder picker. undefined when cancelled.
+// The system's folder picker. undefined when cancelled.
 async function chooseFolder($: EngineInterface, prompt: string, start: string): Promise<string | undefined> {
   if (await inDemo($, 'the folder picker is off')) return undefined
-  const clean = (s: string) => s.replace(/["\\]/g, '')
-  const from = start && (await $.fs.exists(start)) ? ` default location (POSIX file "${clean(start)}")` : ''
-  const script = `POSIX path of (choose folder with prompt "${clean(prompt)}"${from})`
-  const done = await $.process.run(['osascript', '-e', script], { timeoutMs: 600_000 }).catch(() => undefined)
-  if (!done || done.exitCode !== 0) return undefined
-  const path = done.stdout.trim().replace(/\/+$/, '')
-  return path || undefined
+  return pickFolder($, host, prompt, start)
 }
 
 async function pin($: EngineInterface, folder: string) {
@@ -276,14 +276,13 @@ async function createFolder($: EngineInterface, start: boolean) {
   const form = (await read($, ui)).form
   if (!form) return
   if (await inDemo($, 'no folder was created')) return
-  const bad = validFolderName(form.name)
+  const bad = validFolderName(form.name, isWindowsPath(form.parent))
   if (bad) return void $.ui.toast(bad)
-  const folder = `${form.parent.replace(/\/+$/, '')}/${form.name.trim()}`
+  const folder = joinPath(form.parent, form.name.trim())
   if (await $.fs.exists(folder)) {
     $.ui.toast(`${form.name.trim()} already exists; added it as a project`)
   } else {
-    const done = await $.process.run(['mkdir', '-p', '--', folder], { timeoutMs: 10_000 }).catch(() => undefined)
-    if (!done || done.exitCode !== 0) return void $.ui.toast(`Could not create ${folder}`)
+    if (!(await makeFolder($, folder))) return void $.ui.toast(`Could not create ${folder}`)
   }
   await $.store.set(K_PARENT, form.parent)
   await update($, ui, u => ({ ...u, form: null }))
@@ -293,7 +292,7 @@ async function createFolder($: EngineInterface, start: boolean) {
 
 async function showMap($: EngineInterface, list: Project[]) {
   if (await inDemo($, 'for a demo map run node companion/server.mjs --demo --open')) return
-  const said = await openMap($, home, list).catch(() => 'Could not open the map')
+  const said = await openMap($, host, list).catch(() => 'Could not open the map')
   if (!said.startsWith('Observatory map opened')) $.ui.toast(said)
 }
 
@@ -330,7 +329,8 @@ async function migrateStore($: EngineInterface) {
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    home = (await $.env.get('HOME')) ?? ''
+    host = await readHost($)
+    home = host.home
     await migrateStore($).catch(() => {})
     await $.command.register({ name: 'observatory', description: 'Show or hide the Observatory pane; /observatory demo shows made-up projects' })
     await $.command.register({ name: 'map', description: 'Open the Observatory map: a live 3D window of every project and session' })
@@ -416,7 +416,7 @@ export const register: Register = on => {
   on('command.run', { command: 'map' }, async $ => {
     if (await read($, demo)) return { text: 'Demo mode: for a demo map run node companion/server.mjs --demo --open' }
     await refresh($).catch(() => {})
-    return { text: await openMap($, home, await read($, projects)) }
+    return { text: await openMap($, host, await read($, projects)) }
   })
 
   // Each tool call pings this session's node on the map, if a map is open. Never waits.
@@ -573,7 +573,7 @@ export const register: Register = on => {
                 )
               }
             >
-              in {tildify(u.form.parent, home)}/ <Text underline>change</Text>
+              in {folderLabel(u.form.parent, home)} <Text underline>change</Text>
             </Button>
             <Box flexDirection="row" gap={1}>
               <Button key="create-start" variant="primary" onPress={() => createFolder($, true)}>

@@ -3,8 +3,10 @@
 
 import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, platform, tmpdir } from 'node:os'
 import { join } from 'node:path'
+
+import { appWindowBrowsers } from '../../companion/platform.mjs'
 
 const CHROME = [
   process.env.CHROME_PATH,
@@ -13,6 +15,7 @@ const CHROME = [
   '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
   '/usr/bin/google-chrome',
   '/usr/bin/chromium',
+  ...(platform() === 'win32' ? appWindowBrowsers({ platform: 'win32', home: homedir(), localAppData: process.env.LOCALAPPDATA, programFiles: process.env.ProgramFiles, programFilesX86: process.env['ProgramFiles(x86)'] }) : []),
 ].filter(Boolean)
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
@@ -32,7 +35,7 @@ export async function launch({ width, height, scale = 1, headless = true }) {
     `--user-data-dir=${profile}`,
     `--window-size=${width},${height}`,
     `--force-device-scale-factor=${scale}`,
-    '--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist', // the map needs a real GPU, headless or not
+    `--use-angle=${platform() === 'darwin' ? 'metal' : platform() === 'win32' ? 'd3d11' : 'default'}`, '--enable-gpu', '--ignore-gpu-blocklist', // the map needs a real GPU, headless or not
     '--hide-scrollbars', '--mute-audio', '--no-first-run', '--no-default-browser-check',
     '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
     'about:blank',

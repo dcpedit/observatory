@@ -4,7 +4,7 @@
 
 import type { Elements, RenderChildren } from 'claude-code'
 
-import { ago, projectName, tildify } from './data'
+import { ago, folderLabel, projectName } from './data'
 import { logo } from './logo'
 import type { PaneUi, Project, Session } from '../types'
 
@@ -422,7 +422,7 @@ export function drawRich(els: Elements['desktop'], v: View, act: Actions) {
       </Box>
       <Button key="new-parent" plain label="Change location" onPress={act.changeParent}>
         <Text size="caption" mono color={C.dim}>
-          in <Text color={C.ink}>{tildify(u.form.parent, v.home)}/</Text> <Text underline color={C.ice}>change</Text>
+          in <Text color={C.ink}>{folderLabel(u.form.parent, v.home)}</Text> <Text underline color={C.ice}>change</Text>
         </Text>
       </Button>
       <Box flexDirection="row" gap="sm" flexWrap="wrap">

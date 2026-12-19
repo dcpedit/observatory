@@ -1,0 +1,5 @@
+# Text is stored with LF and checked out with LF on every system, so a clone on Windows
+# matches one on macOS byte for byte.
+* text=auto eol=lf
+*.png binary
+*.jpg binary

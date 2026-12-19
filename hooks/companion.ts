@@ -6,6 +6,8 @@
 
 import type { EngineInterface } from 'claude-code'
 
+import { findNode, openUrl } from './host'
+import type { Host } from './host'
 import type { Project } from '../types'
 
 type Info = { port: number; token: string }
@@ -85,32 +87,17 @@ export async function pushEvent($: EngineInterface, home: string, appId: string 
   await post($, home, '/event', { appId, kind, label })
 }
 
-// The app is not started from a shell, so node may not be on its PATH.
-async function findNode($: EngineInterface): Promise<string | undefined> {
-  const direct = await $.process.run(['/usr/bin/env', 'node', '--version'], { timeoutMs: 5000 }).catch(() => undefined)
-  if (direct?.exitCode === 0) return 'node'
-  const shell = await $.process.run(['/bin/zsh', '-lic', 'command -v node'], { timeoutMs: 10_000 }).catch(() => undefined)
-  const found = shell?.stdout
-    .split('\n')
-    .map(l => l.trim())
-    .filter(l => l.startsWith('/') && l.endsWith('/node'))
-    .pop()
-  if (found) return found
-  for (const path of ['/opt/homebrew/bin/node', '/usr/local/bin/node']) if (await $.fs.exists(path).catch(() => false)) return path
-  return undefined
-}
-
-async function ensureServer($: EngineInterface, home: string): Promise<Info | string> {
+async function ensureServer($: EngineInterface, host: Host): Promise<Info | string> {
+  const home = host.home
   let i = await readInfo($, home)
   if (i && (await isUp($, i))) return i
-  const node = await findNode($)
+  const node = await findNode($, host)
   if (!node) return 'The map needs Node.js, and none was found'
   // Detached on purpose: the window is shared by every session and outlives this one.
-  // The server leaves by itself after 30 idle minutes.
+  // --detach has the server start a copy of itself cut loose from this process and return,
+  // the same way on every system. It leaves by itself after 30 idle minutes.
   const script = `${$.plugin.root}/companion/server.mjs`
-  const started = await $.process
-    .run(['/bin/sh', '-c', 'nohup "$0" "$1" >/dev/null 2>&1 &', node, script], { timeoutMs: 10_000 })
-    .catch(() => undefined)
+  const started = await $.process.run([node, script, '--detach'], { timeoutMs: 10_000 }).catch(() => undefined)
   if (!started || started.exitCode !== 0) return 'Could not start the map server'
   for (let n = 0; n < START_TRIES; n++) {
     await $.clock.sleep(250)
@@ -121,17 +108,22 @@ async function ensureServer($: EngineInterface, home: string): Promise<Info | st
 }
 
 /** Start the server if it is not running, send it everything, open the window. */
-export async function openMap($: EngineInterface, home: string, projects: Project[]): Promise<string> {
-  const got = await ensureServer($, home)
+export async function openMap($: EngineInterface, host: Host, projects: Project[]): Promise<string> {
+  const got = await ensureServer($, host)
   if (typeof got === 'string') return got
   info = got
-  await pushState($, home, projects, true)
+  await pushState($, host.home, projects, true)
   const url = `${base(got)}/`
-  // A chromeless window of its own where Chrome is installed, else a browser tab.
-  const app = await $.process
-    .run(['open', '-na', 'Google Chrome', '--args', `--app=${url}`, '--window-size=920,1100'], { timeoutMs: 10_000 })
+  // The server opens it: a chromeless window of its own where Chrome (or, on Windows, Edge)
+  // is installed, else a browser tab. A browser started from here would be held to this
+  // call's timeout.
+  const shown = await $.http
+    .fetch(`${url}window`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-map-token': got.token }, body: '{}', timeoutMs: 15_000 })
     .catch(() => undefined)
-  if (app?.exitCode === 0) return 'Observatory map opened.'
-  const tab = await $.process.run(['open', url], { timeoutMs: 10_000 }).catch(() => undefined)
-  return tab?.exitCode === 0 ? 'Observatory map opened in your browser.' : `Could not open a window. The map is at ${url}`
+  if (shown?.ok) {
+    if (shown.text.includes('"how":"window"')) return 'Observatory map opened.'
+    if (shown.text.includes('"how":"tab"')) return 'Observatory map opened in your browser.'
+  }
+  // a server from before it could do that, still running
+  return (await openUrl($, host, url)) ? 'Observatory map opened in your browser.' : `Could not open a window. The map is at ${url}`
 }

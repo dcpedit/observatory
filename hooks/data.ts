@@ -4,7 +4,11 @@
 // lastTurn / lastRunAt / statusOf are adapted from sessions-panel-mod
 // (https://github.com/wendyyyanto/sessions-panel-mod, MIT, Copyright (c) 2026 wendyyyanto).
 
+import { isWindowsPath, joinPath, lastSegment, parentOf, pathKey, tildify, validFolderName } from '../companion/platform.mjs'
 import type { Project, Session, SessionStatus } from '../types'
+
+// How a path is spelled differs by system: companion/platform.mjs knows, for the server too.
+export { parentOf, tildify, validFolderName }
 
 export type Record_ = {
   appId: string
@@ -54,7 +58,10 @@ export function parseRecord(text: string): Record_ | undefined {
 export const transcriptDir = (cwd: string) => cwd.replace(/[^a-zA-Z0-9]/g, '-')
 
 // Sessions started without a folder run in a throwaway one: not a project.
-export const isScratch = (path: string) => path === '' || path.includes('scratch-workspaces') || path.includes('/.claude/worktrees/')
+export const isScratch = (path: string) => {
+  const p = isWindowsPath(path) ? path.replace(/\\/g, '/') : path
+  return p === '' || p.includes('scratch-workspaces') || p.includes('/.claude/worktrees/')
+}
 
 function realMessage(line: string): any | undefined {
   if (!line.includes('"type":"assistant"') && !line.includes('"type":"user"')) return undefined
@@ -112,18 +119,6 @@ export function statusOf(kind: Kind, idleMs: number): SessionStatus {
   return (kind === 'running' || kind === 'instant') && idleMs <= RUN_MS ? 'running' : 'done'
 }
 
-const lastSegment = (path: string) => path.split('/').filter(Boolean).pop() ?? path
-
-export function tildify(path: string, home: string): string {
-  if (home && (path === home || path.startsWith(home + '/'))) return '~' + path.slice(home.length)
-  return path
-}
-
-export function parentOf(path: string): string {
-  const i = path.replace(/\/+$/, '').lastIndexOf('/')
-  return i <= 0 ? '/' : path.slice(0, i)
-}
-
 export type Live = { status: SessionStatus; ranAt?: number }
 
 // Group the app's sessions by the folder they were started from, add the folders kept by
@@ -136,12 +131,14 @@ export function buildProjects(
   current: string,
   home: string,
 ): Project[] {
+  // keyed by one spelling of the folder: Windows reads C:\Work and c:/work as the same place
   const byPath = new Map<string, Project>()
   const ensure = (path: string, isPinned: boolean) => {
-    let p = byPath.get(path)
+    const key = pathKey(path)
+    let p = byPath.get(key)
     if (!p) {
       p = { path, name: lastSegment(path), parent: tildify(parentOf(path), home), lastAt: 0, sessions: [], isPinned }
-      byPath.set(path, p)
+      byPath.set(key, p)
     }
     if (isPinned) p.isPinned = true
     return p
@@ -156,7 +153,7 @@ export function buildProjects(
     const s: Session = {
       appId: r.appId,
       title: r.title,
-      project: r.origin,
+      project: p.path,
       ranAt,
       status: l?.status ?? 'done',
       archived: false,
@@ -181,7 +178,7 @@ function subseq(hay: string, needle: string): number | undefined {
     const i = hay.indexOf(ch, at + 1)
     if (i < 0) return undefined
     score += i === prev + 1 ? 3 : 1
-    if (i === 0 || '/-_ .'.includes(hay[i - 1] ?? '')) score += 2
+    if (i === 0 || '/\\-_ .'.includes(hay[i - 1] ?? '')) score += 2
     prev = i
     at = i
   }
@@ -231,13 +228,7 @@ export function ago(ms: number): string {
   return `${Math.floor(h / 24)}d`
 }
 
-// A folder name typed into the pane: one path segment, nothing that escapes the parent.
-export function validFolderName(name: string): string | undefined {
-  const n = name.trim()
-  if (!n) return 'Type a folder name'
-  if (n.includes('/') || n.includes('\0')) return 'A folder name cannot contain /'
-  if (n === '.' || n === '..') return 'Pick another name'
-  return undefined
-}
+// A folder as the new-folder form shows it: ~ for home, ending in its separator.
+export const folderLabel = (path: string, home: string) => tildify(joinPath(path, ''), home)
 
 export const projectName = (path: string) => lastSegment(path)

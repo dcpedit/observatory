@@ -3,14 +3,14 @@
 // window reads from. No dependencies.
 //
 //   mod ──POST /state, /event──▶ server ──SSE /events──▶ window
-//   window ──POST /open, /new──▶ server ──`open claude://…`──▶ the desktop app
+//   window ──POST /open, /new──▶ server ──a claude:// link──▶ the desktop app
 //   window ──POST /watch──▶ server tails that session's transcript ──SSE──▶ window
 //
 // The mod says which sessions exist. What one session is doing (its tool calls and
 // agents) the server reads itself, from the transcript Claude Code writes as it goes:
 // that covers every session, with or without the mod, and what ran before the map opened.
 //
-// Only ever listens on 127.0.0.1. Every write needs the token in server.json (mode 600),
+// Only ever listens on 127.0.0.1. Every write needs the token in server.json (yours alone to read),
 // which the mod reads from disk and the page gets inlined, so another web page can
 // neither push fake state nor open sessions.
 
@@ -19,9 +19,10 @@ import { demoProjects, isDemoId } from './demo.mjs'
 import { seed } from './demo-seed.mjs'
 import { createServer } from 'node:http'
 import { randomBytes } from 'node:crypto'
-import { execFile } from 'node:child_process'
+import { appDataRoots, appWindowBrowsers, openUrlArgv, segments } from './platform.mjs'
+import { execFile, spawn } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, readdirSync, statSync, openSync, readSync, closeSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, platform } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -41,6 +42,41 @@ const STATIC = { '/space/': join(HERE, 'space'), '/vendor/': join(HERE, 'vendor'
 const IDLE_EXIT_MS = 30 * 60_000
 const MAX_BODY = 2 * 1024 * 1024
 const DEMO = flag('demo')
+
+// --detach: start a copy of this server cut loose from whoever asked, and return. The mod
+// starts the map this way, since the window is shared by every session and outlives each.
+if (flag('detach')) {
+  const rest = process.argv.slice(1).filter(a => a !== '--detach')
+  spawn(process.execPath, rest, { detached: true, stdio: 'ignore', windowsHide: true }).unref()
+  process.exit(0)
+}
+
+// ── what the system does for us: open a link, show the map in a window of its own
+const HOST = {
+  platform: platform(),
+  home: homedir(),
+  appData: process.env.APPDATA,
+  localAppData: process.env.LOCALAPPDATA,
+  xdgConfig: process.env.XDG_CONFIG_HOME,
+  programFiles: process.env.ProgramFiles,
+  programFilesX86: process.env['ProgramFiles(x86)'],
+}
+const openUrl = (url, done = () => {}) => {
+  const [cmd, ...rest] = openUrlArgv(HOST.platform, url)
+  execFile(cmd, rest, { windowsHide: true }, err => done(err))
+}
+// A chromeless window where a browser that can draw one is installed, else a browser tab.
+function openWindow(url, done) {
+  const tab = () => openUrl(url, err => done(err ? undefined : 'tab'))
+  const size = '--window-size=920,1100'
+  if (HOST.platform === 'darwin') return execFile('open', ['-na', 'Google Chrome', '--args', `--app=${url}`, size], err => (err ? tab() : done('window')))
+  const browser = appWindowBrowsers(HOST).find(p => existsSync(p))
+  if (!browser) return tab()
+  // the browser lives on after us: nothing of ours is held open by it
+  const child = spawn(browser, [`--app=${url}`, size], { detached: true, stdio: 'ignore' })
+  child.once('error', tab)
+  child.once('spawn', () => (child.unref(), done('window')))
+}
 
 const token = randomBytes(24).toString('hex')
 const clients = new Set()
@@ -178,7 +214,7 @@ const server = createServer(async (req, res) => {
   if (url.pathname === '/open') {
     if (!isSessionId(body?.appId)) return json(res, 400, { error: 'session' })
     if (DEMO || isDemoId(body.appId)) return json(res, 200, { ok: false, demo: true })
-    execFile('open', [`claude://code/continue?session=${body.appId}`], err => json(res, err ? 500 : 200, { ok: !err }))
+    openUrl(`claude://code/continue?session=${body.appId}`, err => json(res, err ? 500 : 200, { ok: !err }))
     return
   }
   // A new session in a project the mod told us about, and no other folder.
@@ -186,7 +222,12 @@ const server = createServer(async (req, res) => {
     const path = state.projects.find(p => p.path === body?.path)?.path
     if (!path) return json(res, 400, { error: 'project' })
     if (DEMO) return json(res, 200, { ok: false, demo: true })
-    execFile('open', [`claude://code/new?folder=${encodeURIComponent(path)}`], err => json(res, err ? 500 : 200, { ok: !err }))
+    openUrl(`claude://code/new?folder=${encodeURIComponent(path)}`, err => json(res, err ? 500 : 200, { ok: !err }))
+    return
+  }
+  // The mod asking for the map's own window.
+  if (url.pathname === '/window') {
+    openWindow(`http://127.0.0.1:${PORT}/`, how => json(res, how ? 200 : 500, { ok: !!how, how }))
     return
   }
   // The window zoomed into a session (or back out, with no appId).
@@ -201,7 +242,13 @@ const server = createServer(async (req, res) => {
 })
 
 // ── one session's tasks, read from its transcript as it grows
-const APP_SESSIONS = join(homedir(), 'Library', 'Application Support', 'Claude', 'claude-code-sessions')
+// Where the desktop app keeps its session records: one folder on macOS, one of a few on Windows.
+function appSessionDirs() {
+  const { fixed, scans } = appDataRoots(HOST)
+  const roots = [...fixed]
+  for (const s of scans) for (const name of safeList(s.dir)) if (name.startsWith(s.prefix)) roots.push(join(s.dir, name) + s.suffix)
+  return roots.map(r => join(r, 'claude-code-sessions')).filter(d => existsSync(d))
+}
 const CONFIG = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')
 const FIRST_READ = 32 * 1024 * 1024 // of a long transcript, the end
 const KEEP = 3000
@@ -209,15 +256,16 @@ const AGENT_TOOLS = new Set(['Agent', 'Task'])
 let watch = null // { appId, main, subDir, files: Map<path, { offset, owner }>, tasks: Map, prompt, dirty: Set, timer }
 
 function findRecord(appId) {
-  for (const account of safeList(APP_SESSIONS))
-    for (const org of safeList(join(APP_SESSIONS, account))) {
-      const file = join(APP_SESSIONS, account, org, `${appId}.json`)
-      if (!existsSync(file)) continue
-      try {
-        const d = JSON.parse(readFileSync(file, 'utf8'))
-        if (typeof d.cliSessionId === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(d.cliSessionId) && typeof d.cwd === 'string') return { cliId: d.cliSessionId, cwd: d.cwd }
-      } catch {}
-    }
+  for (const dir of appSessionDirs())
+    for (const account of safeList(dir))
+      for (const org of safeList(join(dir, account))) {
+        const file = join(dir, account, org, `${appId}.json`)
+        if (!existsSync(file)) continue
+        try {
+          const d = JSON.parse(readFileSync(file, 'utf8'))
+          if (typeof d.cliSessionId === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(d.cliSessionId) && typeof d.cwd === 'string') return { cliId: d.cliSessionId, cwd: d.cwd }
+        } catch {}
+      }
   return undefined
 }
 function safeList(dir) {
@@ -235,7 +283,7 @@ const firstLine = (v, n) => {
   const cut = line.lastIndexOf(' ', n)
   return line.slice(0, cut > n * 0.5 ? cut : n).trimEnd()
 }
-const tail2 = path => String(path ?? '').split('/').filter(Boolean).slice(-2).join('/')
+const tail2 = path => segments(String(path ?? '')).slice(-2).join('/')
 // What a call is about, in a few words: the command, the file, the pattern.
 function labelOf(name, input) {
   const i = input && typeof input === 'object' ? input : {}
@@ -468,12 +516,14 @@ server.on('error', err => {
 server.listen(PORT, '127.0.0.1', () => {
   // a demo is not the server the mod should find
   if (!DEMO) {
+    // Readable only by you: by these modes on macOS and Linux, and on Windows, where modes
+    // mean nothing, by sitting in your profile folder, which other accounts cannot read.
     mkdirSync(DATA, { recursive: true, mode: 0o700 })
     writeFileSync(INFO, JSON.stringify({ port: PORT, token, pid: process.pid, startedAt: Date.now() }), { mode: 0o600 })
   }
   console.log(`observatory on http://127.0.0.1:${PORT}/`)
   if (DEMO) startDemo()
-  if (flag('open')) execFile('open', [`http://127.0.0.1:${PORT}/`], () => {})
+  if (flag('open')) openUrl(`http://127.0.0.1:${PORT}/`)
 })
 
 // Nobody pushing and nobody watching: go away.
