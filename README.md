@@ -10,6 +10,7 @@ A Claude Code mod with two parts:
 Built for the Claude desktop app on macOS. The pane also draws in the terminal; the map needs a desktop.
 
 [![Watch the Observatory showcase video](assets/screenshots/video-poster.jpg)](https://github.com/user-attachments/assets/c629ae7c-f0e2-478a-88fb-bb457ec9790e)
+*Click the image to watch the 44-second showcase video.*
 
 ![The universe: every project as a galaxy](assets/screenshots/1-universe.jpg)
 
