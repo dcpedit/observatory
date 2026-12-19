@@ -1,8 +1,3 @@
-
-
-https://github.com/user-attachments/assets/c8e59c37-aa55-404b-acbd-b9e425e8cb42
-
-
 # Observatory
 
 <img src="assets/observatory/observatory-128.png" width="64" alt="Observatory">
@@ -14,8 +9,8 @@ A Claude Code mod with two parts:
 
 Built for the Claude desktop app on macOS. The pane also draws in the terminal; the map needs a desktop.
 
-[![Watch the Observatory showcase video](assets/screenshots/video-poster.jpg)](https://github.com/user-attachments/assets/3827f990-910b-484a-af4f-609f79f2dcd9)
-*Click the image to watch the 44-second showcase video.*
+[![Watch the Observatory showcase video](assets/screenshots/video-poster.jpg)](https://github.com/user-attachments/assets/c8e59c37-aa55-404b-acbd-b9e425e8cb42)
+*Click the image to watch the 48-second showcase video.*
 
 ![The universe: every project as a galaxy](assets/screenshots/1-universe.jpg)
 
